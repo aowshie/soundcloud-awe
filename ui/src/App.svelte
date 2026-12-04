@@ -187,7 +187,7 @@
     </div>
     <div class="nav-t">{screen === 'main' ? t('settings') : t('discord')}</div>
     <div class="nav-r">
-      <button class="close" onclick={close} title={t('close')} aria-label={t('close')}>&#xE8BB;</button>
+      <button class="close" onclick={close} title={t('close')} aria-label={t('close')}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg></button>
     </div>
   </nav>
 
@@ -428,15 +428,15 @@
     width: 28px;
     height: 28px;
     border: 0;
+    padding: 0;
     border-radius: 50%;
-    background: var(--field);
+    background: none;
     color: var(--fg-2);
-    font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
-    font-size: 9px;
     cursor: pointer;
-    transition: color var(--motion-fast), filter var(--motion-fast);
+    transition: color var(--motion-fast), background-color var(--motion-fast);
   }
-  .close:hover { color: var(--fg); filter: brightness(1.08); }
+  .close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+  .close:hover { color: var(--fg); background: var(--hover); }
 
   .back {
     display: flex;
