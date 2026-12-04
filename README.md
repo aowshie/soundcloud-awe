@@ -22,6 +22,12 @@ WebView2 is required. It ships with Windows 11; on Windows 10 the installer down
 - **English and Russian** interface
 - Near-zero CPU and GPU use while idle
 
+## 🖼 Preview
+
+![SoundCloud Awe](docs/main.png)
+
+![Settings and Discord preview](docs/settings.png)
+
 ## ⚙ Building
 
 You need:
