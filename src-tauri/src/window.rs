@@ -18,6 +18,7 @@ const PANEL_WIDTH: f64 = 400.0;
 const BG: Color = Color(18, 18, 18, 255);
 const PANEL_BG: Color = Color(24, 24, 24, 255);
 const LIGHT_BG: Color = Color(255, 255, 255, 255);
+const LIGHT_PANEL_BG: Color = Color(242, 242, 247, 255);
 const PAGE_JS: &str = include_str!("../inject/page.js");
 const HOME: &str = "https://soundcloud.com/";
 
@@ -84,7 +85,7 @@ fn bar_bg() -> Color {
 }
 
 fn panel_bg() -> Color {
-    if site_light() { LIGHT_BG } else { PANEL_BG }
+    if site_light() { LIGHT_PANEL_BG } else { PANEL_BG }
 }
 
 fn theme_file(app: &AppHandle) -> Option<std::path::PathBuf> {

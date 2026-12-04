@@ -12,6 +12,9 @@ const text = $('text');
 const equalizer = $('eq');
 const settings = $('settings');
 const maxButton = $('max');
+const arrows = document.querySelector('.arrows');
+const leftSide = document.querySelector('.side.left');
+const center = document.querySelector('.center');
 const tips = document.querySelectorAll('[data-tip]');
 const titleText = document.createElement('span');
 const artistText = document.createElement('span');
@@ -167,6 +170,8 @@ function setConfig(next) {
   config = next;
   document.documentElement.lang = config.language;
   document.body.classList.toggle('mac', config.windowButtons !== 'windows');
+  if (config.showTitle) center.prepend(arrows);
+  else leftSide.append(arrows);
   applyTips();
   render();
 }

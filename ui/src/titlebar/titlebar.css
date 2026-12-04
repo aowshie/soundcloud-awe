@@ -69,6 +69,8 @@ button {
 svg { display: block; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 
 .arrows { display: flex; gap: 2px; flex-shrink: 0; }
+.side.left .arrows { margin-left: 8px; }
+.mac .side.left .arrows { margin-left: 0; }
 
 .tool { position: relative; width: 28px; height: 24px; border-radius: 6px; }
 .tool svg { width: 16px; height: 16px; stroke-width: 1.6; }
