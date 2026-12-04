@@ -178,6 +178,19 @@
     </section>
 
     <section>
+      <h2>{t('appearance')}</h2>
+      <div class="group">
+        <div class="row">
+          <span class="name">{t('windowButtons')}</span>
+          <Segmented label={t('windowButtons')} bind:value={app.settings.titlebar.windowButtons} options={[
+            { value: 'macos', label: 'macOS' },
+            { value: 'windows', label: 'Windows' },
+          ]} />
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h2>{t('titlebar')}</h2>
       <div class="group">
         <label class="row">

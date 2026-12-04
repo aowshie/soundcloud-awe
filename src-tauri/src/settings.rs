@@ -52,11 +52,12 @@ pub struct Titlebar {
     pub show_title: bool,
     pub equalizer: bool,
     pub on_pause: PausedView,
+    pub window_buttons: WindowButtons,
 }
 
 impl Default for Titlebar {
     fn default() -> Self {
-        Self { show_title: true, equalizer: true, on_pause: PausedView::Track }
+        Self { show_title: true, equalizer: true, on_pause: PausedView::Track, window_buttons: WindowButtons::Macos }
     }
 }
 
@@ -65,6 +66,13 @@ impl Default for Titlebar {
 pub enum PausedView {
     Track,
     Page,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowButtons {
+    Windows,
+    Macos,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

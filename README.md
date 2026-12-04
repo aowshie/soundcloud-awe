@@ -16,7 +16,7 @@ WebView2 is required. It ships with Windows 11; on Windows 10 the installer down
 - **Discord Rich Presence**: shows the track and artist with artwork and a progress bar, with editable lines and a live preview in settings
 - **Streamer mode**: hides the window from screen sharing and recordings (Discord, OBS, Zoom and others); toggle it in settings or from the tray
 - **Ad blocking**: one switch, blocks ads and trackers at the network level
-- **Custom title bar**: back and forward buttons, the current track, and a small equalizer driven by the track's waveform
+- **Custom title bar** in a Safari-like layout: macOS-style or classic Windows window buttons, back and forward buttons, the current track, and a small equalizer driven by the track's waveform
 - **Tray**: minimize to tray on close, start minimized, show or hide the window with a click
 - **Automatic updates**: signed releases
 - **English and Russian** interface

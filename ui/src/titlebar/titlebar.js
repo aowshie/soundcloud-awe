@@ -17,7 +17,7 @@ const titleText = document.createElement('span');
 const artistText = document.createElement('span');
 artistText.className = 'artist';
 
-let config = { language: 'en', showTitle: true, equalizer: true, onPause: 'track' };
+let config = { language: 'en', showTitle: true, equalizer: true, onPause: 'track', windowButtons: 'macos' };
 let maximized = false;
 let page = 'SoundCloud';
 let track = null;
@@ -162,6 +162,7 @@ function setTrack(next) {
 function setConfig(next) {
   config = next;
   document.documentElement.lang = config.language;
+  document.body.classList.toggle('mac', config.windowButtons !== 'windows');
   applyTips();
   render();
 }
@@ -174,6 +175,7 @@ async function loadState() {
   });
   const listeners = await Promise.allSettled([
     win.onResized(onResize),
+    win.onFocusChanged(({ payload }) => document.body.classList.toggle('blurred', !payload)),
     watch('track', setTrack),
     watch('page-title', (title) => { page = title; if (label.disabled) render(); }),
     watch('waveform', (value) => { wave = value; }),
