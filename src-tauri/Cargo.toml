@@ -1,6 +1,6 @@
 [package]
 name = "soundcloud-awe"
-version = "0.1.1"
+version = "0.1.2"
 description = "Lightweight SoundCloud desktop client"
 edition = "2024"
 

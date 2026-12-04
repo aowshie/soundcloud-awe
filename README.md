@@ -17,6 +17,7 @@ WebView2 is required. It ships with Windows 11; on Windows 10 the installer down
 - **Streamer mode**: hides the window from screen sharing and recordings (Discord, OBS, Zoom and others); toggle it in settings or from the tray
 - **Ad blocking**: one switch, blocks ads and trackers at the network level
 - **Custom title bar** in a Safari-like layout: macOS-style or classic Windows window buttons, back and forward buttons, the current track, and a small equalizer driven by the track's waveform
+- **Light, dark or automatic theme**, switched from settings without a reload; the title bar and settings follow the site
 - **Tray**: minimize to tray on close, start minimized, show or hide the window with a click
 - **Automatic updates**: signed releases
 - **English and Russian** interface
@@ -24,9 +25,9 @@ WebView2 is required. It ships with Windows 11; on Windows 10 the installer down
 
 ## 🖼 Preview
 
-![SoundCloud Awe](docs/main.png)
+![Light theme with macOS-style window buttons](docs/light.png)
 
-![Settings and Discord preview](docs/settings.png)
+![Dark theme with Windows window buttons](docs/dark.png)
 
 ## ⚙ Building
 

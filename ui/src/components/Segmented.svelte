@@ -22,5 +22,5 @@
     transition: background-color var(--motion-fast), color var(--motion-fast), scale var(--motion-fast);
   }
   button:hover { color: var(--fg); }
-  button.active { background: #3a3a3a; color: var(--fg); }
+  button.active { background: var(--seg-active); color: var(--fg); box-shadow: var(--seg-shadow); }
 </style>

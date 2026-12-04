@@ -223,6 +223,32 @@
   const likeObserver = new MutationObserver(() => schedule());
 
   let styleEl = null;
+  const frameStyle = (frame) => {
+    try {
+      const doc = frame.contentDocument;
+      if (!styleEl || !doc || doc.location.origin !== location.origin) return;
+      const root = doc.head || doc.documentElement;
+      if (!root) return;
+      let el = doc.getElementById('sc-awe-style');
+      if (!el) {
+        el = doc.createElement('style');
+        el.id = 'sc-awe-style';
+      }
+      if (el.textContent !== styleEl.textContent) el.textContent = styleEl.textContent;
+      if (el.parentNode !== root) root.appendChild(el);
+    } catch (_) {}
+  };
+  const styleFrames = () => {
+    for (const frame of document.querySelectorAll('iframe')) {
+      frameStyle(frame);
+      watchFrame(frame);
+    }
+  };
+  document.addEventListener('load', (e) => {
+    if (!(e.target instanceof HTMLIFrameElement)) return;
+    frameStyle(e.target);
+    watchFrame(e.target);
+  }, true);
   const api = {
     setCss(css) {
       if (!styleEl) {
@@ -232,6 +258,7 @@
       const content = String(css || '');
       if (styleEl.textContent !== content) styleEl.textContent = content;
       if (!styleEl.isConnected) (document.head || document.documentElement)?.appendChild(styleEl);
+      styleFrames();
     },
     control(cmd) {
       const click = (name) => { const el = q(name); if (el) el.click(); };
@@ -246,6 +273,18 @@
         case 'openTrack': click('titleLink'); break;
         default: break;
       }
+    },
+    setTheme(mode) {
+      if (!THEME_MODES.includes(mode)) return;
+      const newValue = JSON.stringify({ theme: mode });
+      const current = localStorage.getItem(THEME_KEY);
+      const oldValue = current === newValue ? null : current;
+      localStorage.setItem(THEME_KEY, newValue);
+      window.dispatchEvent(new StorageEvent('storage', { key: THEME_KEY, oldValue, newValue, storageArea: localStorage }));
+      setTimeout(() => reportTheme(true), 50);
+    },
+    syncTheme() {
+      reportTheme(true);
     },
   };
   Object.defineProperty(window, '__scAwe', { value: Object.freeze(api) });
@@ -299,9 +338,74 @@
       return hasElement(addedNodes) || hasElement(removedNodes);
     })) updatePlayer();
   });
+  let siteLight = null;
+  let siteMode;
+  const THEME_KEY = 'V2::local::theme';
+  const THEME_MODES = ['light', 'dark', 'automatic'];
+  const readMode = () => {
+    try {
+      const mode = JSON.parse(localStorage.getItem(THEME_KEY))?.theme;
+      return THEME_MODES.includes(mode) ? mode : null;
+    } catch (_) {
+      return null;
+    }
+  };
+  const bgIsLight = (el) => {
+    const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g);
+    if (!m || m.length < 3 || (m.length > 3 && Number(m[3]) === 0)) return null;
+    return 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] > 140;
+  };
+  const reportTheme = (force = false) => {
+    const list = document.body?.classList;
+    if (!list) return;
+    const light = list.contains('theme-light') ? true : list.contains('theme-dark') ? false : bgIsLight(document.body);
+    if (light === null) return;
+    const mode = readMode();
+    if (!force && light === siteLight && mode === siteMode) return;
+    const changed = siteLight !== null && light !== siteLight;
+    siteLight = light;
+    siteMode = mode;
+    send('theme', { light, mode });
+    if (changed) setTimeout(syncFrames, 100);
+  };
+  const syncFrame = (frame) => {
+    if (siteLight === null || !frame.classList.contains('webiIframe')) return;
+    const theme = siteLight ? 'light' : 'dark';
+    try {
+      const win = frame.contentWindow;
+      if (!win || win.location.origin !== location.origin) return;
+      const list = win.document.documentElement.classList;
+      if ((list.contains('mui-theme-light') || list.contains('mui-theme-dark')) && !list.contains('mui-theme-' + theme)) {
+        win.postMessage({ kind: 'set-theme', theme }, location.origin);
+      }
+      const url = new URL(win.location.href);
+      if (url.searchParams.has('theme') && url.searchParams.get('theme') !== theme) {
+        url.searchParams.set('theme', theme);
+        win.history.replaceState(win.history.state, '', url.href);
+      }
+    } catch (_) {}
+  };
+  const syncFrames = () => {
+    for (const frame of document.querySelectorAll('iframe.webiIframe')) syncFrame(frame);
+  };
+  const watchedDocs = new WeakMap();
+  const watchFrame = (frame) => {
+    try {
+      const doc = frame.contentDocument;
+      if (!doc?.documentElement || watchedDocs.get(frame) === doc) return;
+      watchedDocs.set(frame, doc);
+      new MutationObserver(() => syncFrame(frame)).observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] });
+      syncFrame(frame);
+    } catch (_) {}
+  };
+  const themeObserver = new MutationObserver(() => reportTheme());
   const onReady = () => {
     if (styleEl && !styleEl.isConnected) document.head.appendChild(styleEl);
+    styleFrames();
     watchPlayer();
+    themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    reportTheme();
+    window.addEventListener('load', () => reportTheme(), { once: true });
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', onReady, { once: true });
   else onReady();

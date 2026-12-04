@@ -13,11 +13,37 @@ pub enum ReportKind {
     Hello,
     Track,
     Log,
+    Theme,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PageConfig {
     css: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SiteTheme {
+    Light,
+    Dark,
+    Automatic,
+}
+
+impl SiteTheme {
+    fn as_str(self) -> &'static str {
+        match self {
+            SiteTheme::Light => "light",
+            SiteTheme::Dark => "dark",
+            SiteTheme::Automatic => "automatic",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ThemeMsg {
+    light: bool,
+    #[serde(default)]
+    mode: Option<SiteTheme>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +77,11 @@ pub fn page_report(
         ReportKind::Track => {
             let track = Track::parse(&data)?;
             crate::on_track(&app, track);
+            Ok(None)
+        }
+        ReportKind::Theme => {
+            let msg: ThemeMsg = serde_json::from_str(&data).map_err(|_| "bad theme".to_string())?;
+            crate::window::set_site_theme(&app, msg.light, msg.mode);
             Ok(None)
         }
         ReportKind::Log => {
@@ -124,6 +155,18 @@ impl Control {
 pub fn control(app: &AppHandle, cmd: Control) {
     if let Some(w) = sc_webview(app) {
         let _ = w.eval(format!("window.__scAwe && window.__scAwe.control('{}')", cmd.as_str()));
+    }
+}
+
+pub fn set_theme(app: &AppHandle, mode: SiteTheme) {
+    if let Some(w) = sc_webview(app) {
+        let _ = w.eval(format!("window.__scAwe && window.__scAwe.setTheme('{}')", mode.as_str()));
+    }
+}
+
+pub fn sync_theme(app: &AppHandle) {
+    if let Some(w) = sc_webview(app) {
+        let _ = w.eval("window.__scAwe && window.__scAwe.syncTheme()");
     }
 }
 

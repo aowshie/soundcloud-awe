@@ -1,12 +1,13 @@
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::window::{Color, WindowBuilder};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Theme, WebviewUrl, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, WebviewUrl, Window, WindowEvent};
 use url::Url;
 
-use crate::page::SC_LABEL;
+use crate::page::{SC_LABEL, SiteTheme};
 use crate::state::AppState;
 
 pub const MAIN: &str = "main";
@@ -16,6 +17,7 @@ pub const TITLEBAR_HEIGHT: f64 = 34.0;
 const PANEL_WIDTH: f64 = 400.0;
 const BG: Color = Color(18, 18, 18, 255);
 const PANEL_BG: Color = Color(24, 24, 24, 255);
+const LIGHT_BG: Color = Color(255, 255, 255, 255);
 const PAGE_JS: &str = include_str!("../inject/page.js");
 const HOME: &str = "https://soundcloud.com/";
 
@@ -24,6 +26,8 @@ const POPUP_HOSTS: &[&str] = &["soundcloud.com", "accounts.google.com", "appleid
 static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static PANEL_READY: AtomicBool = AtomicBool::new(false);
 static PANEL_CREATING: AtomicBool = AtomicBool::new(false);
+static SITE_LIGHT: AtomicBool = AtomicBool::new(false);
+static SITE_MODE: Mutex<Option<SiteTheme>> = Mutex::new(None);
 
 fn host_matches(host: &str, allowed: &str) -> bool {
     host == allowed || host.strip_suffix(allowed).is_some_and(|p| p.ends_with('.'))
@@ -71,14 +75,62 @@ fn layout(win: &Window) {
     }
 }
 
+pub fn site_light() -> bool {
+    SITE_LIGHT.load(Ordering::SeqCst)
+}
+
+fn bar_bg() -> Color {
+    if site_light() { LIGHT_BG } else { BG }
+}
+
+fn panel_bg() -> Color {
+    if site_light() { LIGHT_BG } else { PANEL_BG }
+}
+
+fn theme_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|d| d.join("theme"))
+}
+
+pub fn site_mode() -> Option<SiteTheme> {
+    *SITE_MODE.lock().unwrap()
+}
+
+pub fn set_site_theme(app: &AppHandle, light: bool, mode: Option<SiteTheme>) {
+    let mode_changed = std::mem::replace(&mut *SITE_MODE.lock().unwrap(), mode) != mode;
+    if mode_changed {
+        let _ = app.emit_to(SETTINGS, "site-theme-mode", mode);
+    }
+    if SITE_LIGHT.swap(light, Ordering::SeqCst) == light {
+        return;
+    }
+    if let Some(path) = theme_file(app) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, if light { "light" } else { "dark" });
+    }
+    if let Some(w) = app.get_window(MAIN) {
+        let _ = w.set_background_color(Some(bar_bg()));
+    }
+    for (label, color) in [(TITLEBAR, bar_bg()), (SC_LABEL, bar_bg()), (SETTINGS, panel_bg())] {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.set_background_color(Some(color));
+        }
+    }
+    let _ = app.emit_to(TITLEBAR, "site-theme", light);
+    let _ = app.emit_to(SETTINGS, "site-theme", light);
+}
+
 pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::Result<()> {
+    if theme_file(app).and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|s| s.trim() == "light") {
+        SITE_LIGHT.store(true, Ordering::SeqCst);
+    }
     let win = WindowBuilder::new(app, MAIN)
         .title("SoundCloud")
         .inner_size(1280.0, 820.0)
         .min_inner_size(520.0, 400.0)
         .decorations(false)
-        .background_color(BG)
-        .theme(Some(Theme::Dark))
+        .background_color(bar_bg())
         .content_protected(streamer_mode)
         .visible(false)
         .build()?;
@@ -87,7 +139,7 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
 
     win.add_child(
         WebviewBuilder::new(TITLEBAR, WebviewUrl::App("titlebar.html".into()))
-            .background_color(BG)
+            .background_color(bar_bg())
             .focused(false),
         LogicalPosition::new(0.0, 0.0),
         LogicalSize::new(size.width, TITLEBAR_HEIGHT),
@@ -99,7 +151,7 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
             .on_new_window(|url, _features| on_new_window(url))
             .on_document_title_changed(|wv, title| crate::on_page_title(wv.app_handle(), &title))
             .zoom_hotkeys_enabled(true)
-            .background_color(BG),
+            .background_color(bar_bg()),
         LogicalPosition::new(0.0, TITLEBAR_HEIGHT),
         LogicalSize::new(size.width, (size.height - TITLEBAR_HEIGHT).max(1.0)),
     )?;
@@ -214,7 +266,7 @@ pub fn open_settings(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
         let builder = WebviewBuilder::new(SETTINGS, WebviewUrl::App("index.html".into()))
-            .background_color(PANEL_BG)
+            .background_color(panel_bg())
             .focused(false);
         let result = win.add_child(builder, LogicalPosition::new(-PANEL_WIDTH, 0.0), LogicalSize::new(1.0, 1.0));
         let app = handle.clone();

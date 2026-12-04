@@ -12,6 +12,18 @@ const SCROLLBAR: &str = r#"
 ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.3); }
 ::-webkit-scrollbar-thumb:active { background-color: rgba(255, 255, 255, 0.42); }
 ::-webkit-scrollbar-button { display: none; }
+:root:has(> body.theme-light)::-webkit-scrollbar-thumb,
+:root:has(> body.theme-light) ::-webkit-scrollbar-thumb,
+:root.mui-theme-light::-webkit-scrollbar-thumb,
+:root.mui-theme-light ::-webkit-scrollbar-thumb { background-color: rgba(0, 0, 0, 0.18); }
+:root:has(> body.theme-light)::-webkit-scrollbar-thumb:hover,
+:root:has(> body.theme-light) ::-webkit-scrollbar-thumb:hover,
+:root.mui-theme-light::-webkit-scrollbar-thumb:hover,
+:root.mui-theme-light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0, 0, 0, 0.32); }
+:root:has(> body.theme-light)::-webkit-scrollbar-thumb:active,
+:root:has(> body.theme-light) ::-webkit-scrollbar-thumb:active,
+:root.mui-theme-light::-webkit-scrollbar-thumb:active,
+:root.mui-theme-light ::-webkit-scrollbar-thumb:active { background-color: rgba(0, 0, 0, 0.44); }
 "#;
 
 pub fn css() -> String {

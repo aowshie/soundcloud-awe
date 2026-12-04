@@ -140,6 +140,7 @@ pub fn run() {
             commands::titlebar_action,
             commands::check_update,
             commands::install_update,
+            commands::site_theme,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

@@ -7,9 +7,28 @@
   --fg-3: #737373;
   --accent: #ff5500;
   --field: #2a2a2a;
+  --hover: #2a2a2a;
+  --seg-active: #3a3a3a;
+  --seg-shadow: none;
+  --toggle-off: #3d3d3d;
   --motion-fast: 110ms;
   --motion-standard: 160ms;
   color-scheme: dark;
+}
+
+:root.theme-light {
+  --bg: #ffffff;
+  --card: #f4f4f5;
+  --line: #e6e6e8;
+  --fg: #18181b;
+  --fg-2: #5b5b63;
+  --fg-3: #8b8b93;
+  --field: #e8e8eb;
+  --hover: #ececee;
+  --seg-active: #ffffff;
+  --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  --toggle-off: #d4d4d8;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }

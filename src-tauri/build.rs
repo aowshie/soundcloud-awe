@@ -12,6 +12,7 @@ fn main() {
             "titlebar_action",
             "check_update",
             "install_update",
+            "site_theme",
         ]),
     ))
     .expect("failed to run tauri-build");

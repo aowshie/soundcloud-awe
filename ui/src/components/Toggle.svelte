@@ -15,7 +15,7 @@
     border: 0;
     padding: 0;
     border-radius: 10px;
-    background: #3d3d3d;
+    background: var(--toggle-off);
     cursor: pointer;
     transition: background-color var(--motion-standard), scale var(--motion-fast);
   }

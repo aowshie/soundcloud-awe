@@ -50,6 +50,17 @@
     }
   }
 
+  let themeMode = $state(null);
+
+  function setThemeMode(mode) {
+    themeMode = mode;
+    invoke('site_theme', { mode }).catch(console.error);
+  }
+
+  function setLight(light) {
+    document.documentElement.classList.toggle('theme-light', !!light);
+  }
+
   onMount(() => {
     let mounted = true;
     let trackRevision = 0;
@@ -68,9 +79,15 @@
         app.track = payload;
       }),
       listen('settings', ({ payload }) => applySettings(payload)),
+      listen('site-theme', ({ payload }) => setLight(payload)),
+      listen('site-theme-mode', ({ payload }) => { themeMode = payload; }),
       listen('panel-open', () => {
         panelOpen = true;
-        invoke('app_info').then((info) => { app.info = info; }).catch(console.error);
+        invoke('app_info').then((info) => {
+          app.info = info;
+          setLight(info.light);
+          if (info.themeMode) themeMode = info.themeMode;
+        }).catch(console.error);
       }),
       listen('panel-close', () => {
         panelOpen = false;
@@ -180,6 +197,14 @@
     <section>
       <h2>{t('appearance')}</h2>
       <div class="group">
+        <div class="row">
+          <span class="name">{t('theme')}</span>
+          <Segmented label={t('theme')} bind:value={() => themeMode, setThemeMode} options={[
+            { value: 'light', label: t('themeLight') },
+            { value: 'dark', label: t('themeDark') },
+            { value: 'automatic', label: t('themeAuto') },
+          ]} />
+        </div>
         <div class="row">
           <span class="name">{t('windowButtons')}</span>
           <Segmented label={t('windowButtons')} bind:value={app.settings.titlebar.windowButtons} options={[
@@ -330,7 +355,7 @@
     cursor: pointer;
     transition: background-color var(--motion-fast), color var(--motion-fast), scale var(--motion-fast);
   }
-  .close:hover { background: #2a2a2a; color: var(--fg); }
+  .close:hover { background: var(--hover); color: var(--fg); }
   section { margin-bottom: 22px; }
   h2 { margin: 0 0 8px 2px; font-size: 12px; font-weight: 600; color: var(--fg-3); text-transform: uppercase; letter-spacing: 0.06em; }
   .group { border-radius: 10px; background: var(--card); overflow: hidden; }

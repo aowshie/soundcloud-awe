@@ -41,6 +41,7 @@ pub struct TitlebarState {
     config: TitlebarConfig,
     waveform: Option<Waveform>,
     settings_open: bool,
+    light: bool,
 }
 
 #[derive(Serialize)]
@@ -64,6 +65,7 @@ pub fn titlebar_state(webview: Webview, state: State<AppState>) -> Result<Titleb
         config: titlebar_config(&state.settings.get()),
         waveform: state.waveform.current.lock().unwrap().clone(),
         settings_open: crate::window::settings_open(),
+        light: crate::window::site_light(),
     })
 }
 
@@ -82,16 +84,28 @@ pub struct AppInfo {
     version: String,
     blocked: u64,
     update_configured: bool,
+    light: bool,
+    theme_mode: Option<page::SiteTheme>,
 }
 
 #[tauri::command]
 pub fn app_info(app: AppHandle, webview: Webview, state: State<AppState>) -> Result<AppInfo, String> {
     require(&webview, &[SETTINGS])?;
+    page::sync_theme(&app);
     Ok(AppInfo {
         version: app.package_info().version.to_string(),
         blocked: state.adblock.blocked(),
         update_configured: crate::updater::configured(&app),
+        light: crate::window::site_light(),
+        theme_mode: crate::window::site_mode(),
     })
+}
+
+#[tauri::command]
+pub fn site_theme(app: AppHandle, webview: Webview, mode: page::SiteTheme) -> Result<(), String> {
+    require(&webview, &[SETTINGS])?;
+    page::set_theme(&app, mode);
+    Ok(())
 }
 
 #[derive(Deserialize, Clone, Copy)]

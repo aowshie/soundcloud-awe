@@ -159,6 +159,10 @@ function setTrack(next) {
       prev?.artist !== next?.artist || prev?.artwork !== next?.artwork) render();
 }
 
+function setLight(light) {
+  document.documentElement.classList.toggle('theme-light', !!light);
+}
+
 function setConfig(next) {
   config = next;
   document.documentElement.lang = config.language;
@@ -180,6 +184,7 @@ async function loadState() {
     watch('page-title', (title) => { page = title; if (label.disabled) render(); }),
     watch('waveform', (value) => { wave = value; }),
     watch('titlebar-config', setConfig),
+    watch('site-theme', setLight),
     watch('settings-panel', (open) => settings.classList.toggle('active', !!open)),
     listen('update-available', () => settings.classList.add('has-update')),
   ]);
@@ -193,6 +198,7 @@ async function loadState() {
   if (!observed.has('track')) track = state.track;
   if (!observed.has('page-title')) page = state.page;
   if (!observed.has('waveform')) wave = state.waveform;
+  if (!observed.has('site-theme')) setLight(state.light);
   if (!observed.has('settings-panel')) settings.classList.toggle('active', state.settingsOpen);
   if (!observed.has('titlebar-config')) setConfig(state.config);
   else render();
