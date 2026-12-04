@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>titlebar</title>
+    <link rel="stylesheet" href="./src/titlebar/titlebar.css" />
+  </head>
+  <body>
+    <header class="bar" data-tauri-drag-region>
+      <div class="side left" data-tauri-drag-region>
+        <button class="nav ico" data-act="back" data-tip="back">&#xE76B;</button>
+        <button class="tool ico" data-act="settings" id="settings" data-tip="settings">&#xE713;</button>
+        <button class="nav ico" data-act="forward" data-tip="forward">&#xE76C;</button>
+      </div>
+
+      <div class="center" data-tauri-drag-region>
+        <button class="label" id="label" data-act="openTrack" disabled>
+          <img class="icon" id="icon" alt="" width="16" height="16" />
+          <span class="text" id="text">SoundCloud</span>
+          <span class="eq" id="eq" hidden><i></i><i></i><i></i><i></i></span>
+        </button>
+      </div>
+
+      <div class="side right" data-tauri-drag-region>
+        <button class="win ico" data-win="min" data-tip="minimize">&#xE921;</button>
+        <button class="win ico" data-win="max" id="max" data-tip="maximize">&#xE922;</button>
+        <button class="win ico close" data-win="close" data-tip="close">&#xE8BB;</button>
+      </div>
+    </header>
+    <script type="module" src="./src/titlebar/titlebar.js"></script>
+  </body>
+</html>

@@ -1,0 +1,52 @@
+:root {
+  --bg: #181818;
+  --card: #212121;
+  --line: #2b2b2b;
+  --fg: #ececec;
+  --fg-2: #a3a3a3;
+  --fg-3: #737373;
+  --accent: #ff5500;
+  --field: #2a2a2a;
+  --motion-fast: 110ms;
+  --motion-standard: 160ms;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+#app { height: 100%; }
+body { border-left: 1px solid var(--line); overflow-y: auto; scrollbar-width: none; }
+::-webkit-scrollbar { display: none; }
+
+button, input { font: inherit; color: inherit; }
+
+@media (prefers-reduced-motion: no-preference) {
+  button:active:not(:disabled) { scale: 0.97; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0s; --motion-standard: 0s; }
+}
+
+input[type="text"] {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--field);
+  outline: none;
+  transition: border-color var(--motion-fast);
+}
+input[type="text"]:focus { border-color: rgba(255, 85, 0, 0.6); }
+
+:focus-visible { outline: 2px solid rgba(255, 85, 0, 0.7); outline-offset: 2px; }

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "remote-soundcloud",
+  "description": "soundcloud.com may ONLY report page state through one command. No core, event, window, fs, shell, opener or any other permission.",
+  "webviews": ["sc"],
+  "remote": { "urls": ["https://soundcloud.com/*"] },
+  "permissions": ["allow-page-report"]
+}
