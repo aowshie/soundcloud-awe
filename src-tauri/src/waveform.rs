@@ -10,6 +10,7 @@ use crate::track::is_waveform_origin;
 
 const BINS: usize = 256;
 const MAX_BYTES: usize = 512 * 1024;
+const RETRY_DELAYS: [u64; 2] = [3, 10];
 static HTTP: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -132,7 +133,15 @@ pub fn on_track(app: &AppHandle, url: Option<&str>) {
     let url: Arc<str> = Arc::from(url);
     let task_url = url.clone();
     let task = tauri::async_runtime::spawn(async move {
-        match fetch(&task_url).await {
+        let mut result = fetch(&task_url).await;
+        for delay in RETRY_DELAYS {
+            if result.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            result = fetch(&task_url).await;
+        }
+        match result {
             Ok(samples) => {
                 let state = app.state::<AppState>();
                 let requested = state.waveform.request.lock().unwrap();
@@ -150,7 +159,14 @@ pub fn on_track(app: &AppHandle, url: Option<&str>) {
                 *state.waveform.current.lock().unwrap() = Some(wf.clone());
                 let _ = app.emit_to(crate::window::TITLEBAR, "waveform", &wf);
             }
-            Err(e) => log::debug!("waveform: {task_url}: {e}"),
+            Err(e) => {
+                log::debug!("waveform: {task_url}: {e}");
+                let state = app.state::<AppState>();
+                let mut requested = state.waveform.request.lock().unwrap();
+                if requested.as_ref().is_some_and(|r| Arc::ptr_eq(&r.url, &task_url)) {
+                    *requested = None;
+                }
+            }
         }
     });
     *requested = Some(Request { url, task });

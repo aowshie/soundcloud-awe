@@ -32,6 +32,7 @@ impl DiscordHandle {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub visible: bool,
+    pub paused: bool,
     pub name: String,
     pub status_line: String,
     pub details: String,
@@ -73,6 +74,12 @@ fn discord_text(s: String) -> String {
     s
 }
 
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
 pub fn build_preview(cfg: &Discord, track: Option<&Track>) -> Preview {
     let Some(t) = track else { return Preview::default() };
     if !cfg.enabled {
@@ -83,11 +90,9 @@ pub fn build_preview(cfg: &Discord, track: Option<&Track>) -> Preview {
         return Preview::default();
     }
 
-    let details = discord_text(render_template(&cfg.details, t));
+    let mut details = discord_text(render_template(&cfg.details, t));
     let mut state = discord_text(render_template(&cfg.state, t));
-    if paused && cfg.on_pause == PauseMode::Show && !state.is_empty() {
-        state = discord_text(format!("⏸ {state}"));
-    }
+    let mut state_url = t.artist_url.clone();
     let large_image = t.artwork.clone().unwrap_or_else(|| "soundcloud-logo".to_string());
 
     let (mut start_ms, mut end_ms) = (None, None);
@@ -100,6 +105,11 @@ pub fn build_preview(cfg: &Discord, track: Option<&Track>) -> Preview {
     }
 
     let name = "SoundCloud".to_string();
+    if paused && cfg.on_pause == PauseMode::Show {
+        details = discord_text([details, state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
+        state = format!("⏸ {}", clock(t.position_now()));
+        state_url = None;
+    }
     let status_line = match cfg.status_text {
         StatusText::Name => name.clone(),
         StatusText::State => state.clone(),
@@ -108,12 +118,13 @@ pub fn build_preview(cfg: &Discord, track: Option<&Track>) -> Preview {
 
     Preview {
         visible: true,
+        paused,
         name,
         status_line,
         details,
         details_url: t.url.clone(),
         state,
-        state_url: t.artist_url.clone(),
+        state_url,
         large_image,
         start_ms,
         end_ms,

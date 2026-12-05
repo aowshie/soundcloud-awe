@@ -1,10 +1,10 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { fly } from 'svelte/transition';
+  import { fade, fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { app, applySettings, flushSave, loadSettings, scheduleSave } from './lib/store.svelte.js';
+  import { app, applySettings, flushSave, loadSettings, scheduleSave, typing } from './lib/store.svelte.js';
   import { tr } from './lib/i18n.js';
   import Toggle from './components/Toggle.svelte';
   import Segmented from './components/Segmented.svelte';
@@ -20,15 +20,25 @@
   let preview = $state(null);
   let update = $state({ state: 'idle', version: '', error: '' });
   let screen = $state('main');
-  let scrolled = $state(false);
+  let scrollTops = $state({ main: 0, discord: 0 });
+  const scrolled = $derived(scrollTops[screen] > 30);
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const slide = (node, { x }) => fly(node, { x: reduced ? 0 : x, duration: reduced ? 0 : 280, easing: cubicOut, opacity: 0 });
+  const still = () => reduced || !panelOpen;
+  const slide = (node, { x }) => fly(node, { x: still() ? 0 : x, duration: still() ? 0 : 280, easing: cubicOut, opacity: 0 });
+  const appear = (node) => fade(node, { duration: still() ? 0 : 180 });
 
   function go(next) {
+    if (next === screen) return;
+    if (next !== 'main') scrollTops[next] = 0;
     screen = next;
-    if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
-    scrolled = false;
+  }
+
+  function scroller(node, name) {
+    node.scrollTop = scrollTops[name];
+    const onScroll = () => { scrollTops[name] = node.scrollTop; };
+    node.addEventListener('scroll', onScroll, { passive: true });
+    return { destroy: () => node.removeEventListener('scroll', onScroll) };
   }
 
   const lang = $derived(app.settings?.general.language ?? 'en');
@@ -87,10 +97,8 @@
       pageVisible = !document.hidden;
       if (!pageVisible) flushSave();
     };
-    const onScroll = () => { scrolled = (document.scrollingElement?.scrollTop ?? 0) > 30; };
     document.addEventListener('keydown', onKeydown);
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('scroll', onScroll, { passive: true });
     const subscriptions = [
       listen('track', ({ payload }) => {
         trackRevision++;
@@ -109,8 +117,8 @@
       }),
       listen('panel-close', () => {
         panelOpen = false;
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         flushSave();
-        if (screen !== 'main') go('main');
       }),
     ];
     Promise.allSettled(subscriptions).then((results) => {
@@ -128,7 +136,6 @@
       mounted = false;
       document.removeEventListener('keydown', onKeydown);
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('scroll', onScroll);
       for (const subscription of subscriptions) {
         subscription.then((unsubscribe) => unsubscribe(), () => {}).catch(console.error);
       }
@@ -148,9 +155,9 @@
     let active = true;
     const id = setTimeout(() => {
       invoke('discord_preview', { cfg }).then((p) => {
-        if (active) preview = p;
+        if (active) preview = { ...p, statusText: cfg.statusText };
       }).catch(console.error);
-    }, 150);
+    }, typing() ? 150 : 0);
     return () => {
       active = false;
       clearTimeout(id);
@@ -179,25 +186,28 @@
   <nav class="nav" class:scrolled={scrolled || loadError}>
     <div class="nav-l">
       {#if screen !== 'main'}
-        <button class="back" onclick={() => go('main')}>
+        <button class="back" onclick={() => go('main')} transition:appear>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
           {t('settings')}
         </button>
       {/if}
     </div>
-    <div class="nav-t">{screen === 'main' ? t('settings') : t('discord')}</div>
-    <div class="nav-r">
-      <button class="close" onclick={close} title={t('close')} aria-label={t('close')}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg></button>
+    <div class="nav-t">
+      <span class:on={screen === 'main' && (scrolled || loadError)}>{t('settings')}</span>
+      <span class:on={screen === 'discord' && scrolled}>{t('discord')}</span>
     </div>
+    <div></div>
   </nav>
 
   {#if loadError}
-    <p class="foot err" role="alert">{t('loadFailed', { e: loadError })}</p>
-    <button class="link" onclick={load} disabled={loading}>{t('retry')}</button>
+    <div class="screen">
+      <p class="foot err" role="alert">{t('loadFailed', { e: loadError })}</p>
+      <button class="link" onclick={load} disabled={loading}>{t('retry')}</button>
+    </div>
   {:else if app.settings}
     <div class="screens">
       {#if screen === 'main'}
-        <div class="screen" transition:slide={{ x: -70 }}>
+        <div class="screen" use:scroller={'main'} transition:slide={{ x: -70 }}>
           <h1 class="large">{t('settings')}</h1>
 
           <section>
@@ -326,7 +336,7 @@
           </footer>
         </div>
       {:else}
-        <div class="screen" transition:slide={{ x: 90 }}>
+        <div class="screen" use:scroller={'discord'} transition:slide={{ x: 90 }}>
           <h1 class="large">{t('discord')}</h1>
 
           <section>
@@ -397,46 +407,36 @@
 </main>
 
 <style>
-  main { padding: 0 16px 28px; }
+  main { position: relative; height: 100%; overflow: hidden; }
 
   .nav {
-    position: sticky;
+    position: absolute;
     top: 0;
+    left: 0;
+    right: 0;
     z-index: 5;
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
     height: 48px;
-    margin: 0 -16px;
     padding: 0 12px;
-    border-bottom: 1px solid transparent;
-    transition: background-color 200ms ease, border-color 200ms ease;
   }
-  .nav.scrolled {
-    background: var(--nav-bg);
-    backdrop-filter: saturate(180%) blur(20px);
-    border-bottom-color: var(--line);
+  .nav::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 -28px;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(to bottom, rgb(var(--nav-fade) / 0.94) 0%, rgb(var(--nav-fade) / 0.86) 40%, rgb(var(--nav-fade) / 0.5) 70%, rgb(var(--nav-fade) / 0.16) 88%, rgb(var(--nav-fade) / 0) 100%);
+    opacity: 0;
+    transition: opacity 220ms ease;
   }
+  .nav.scrolled::before { opacity: 1; }
   .nav-l { justify-self: start; }
-  .nav-r { justify-self: end; }
-  .nav-t { font-size: 14px; font-weight: 600; opacity: 0; transition: opacity 200ms ease; }
-  .nav.scrolled .nav-t { opacity: 1; }
+  .nav-t { display: grid; font-size: 14px; font-weight: 600; }
+  .nav-t span { grid-area: 1 / 1; text-align: center; opacity: 0; transition: opacity 200ms ease; }
+  .nav-t span.on { opacity: 1; }
 
-  .close {
-    display: grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    border: 0;
-    padding: 0;
-    border-radius: 50%;
-    background: none;
-    color: var(--fg-2);
-    cursor: pointer;
-    transition: color var(--motion-fast), background-color var(--motion-fast);
-  }
-  .close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
-  .close:hover { color: var(--fg); background: var(--hover); }
 
   .back {
     display: flex;
@@ -454,8 +454,8 @@
 
   .large { margin: 0 4px 18px; font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; }
 
-  .screens { display: grid; }
-  .screen { grid-area: 1 / 1; min-width: 0; }
+  .screens { position: absolute; inset: 0; }
+  .screen { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; padding: 48px 16px 28px; }
 
   section { margin-bottom: 26px; }
   h2 { margin: 0 0 7px 16px; font-size: 13px; font-weight: 500; color: var(--fg-3); }
@@ -488,7 +488,8 @@
   }
   .plain .row + .row::before { left: 16px; }
   label.row, button.row { cursor: pointer; transition: background-color 120ms ease; }
-  label.row:active, button.row:active:not(:disabled) { background: var(--press); scale: 1; }
+  label.row:not(.stack):active, button.row:active:not(:disabled) { background: var(--press); scale: 1; }
+  label.row.stack { cursor: default; }
   button.row:disabled { cursor: default; }
   .name { flex: 1 1 auto; min-width: 0; }
   .row.stack { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 16px 12px; }
@@ -498,7 +499,7 @@
 
   .foot { margin: 7px 16px 0; font-size: 12px; line-height: 1.4; color: var(--fg-3); overflow-wrap: anywhere; }
   .err { color: #ff453a; }
-  .preview { border-radius: 16px; overflow: hidden; }
+  .preview { border-radius: 16px; }
 
   footer {
     display: grid;

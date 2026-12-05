@@ -11,6 +11,11 @@ let timer;
 let saving;
 let lastSaved = '';
 
+export const typing = () => {
+  const el = document.activeElement;
+  return el?.tagName === 'TEXTAREA' || (el?.tagName === 'INPUT' && el.type === 'text');
+};
+
 export function scheduleSave() {
   const snap = JSON.stringify(app.settings);
   clearTimeout(timer);
@@ -19,7 +24,8 @@ export function scheduleSave() {
     app.error = '';
     return;
   }
-  timer = setTimeout(flushSave, 350);
+  if (typing()) timer = setTimeout(flushSave, 350);
+  else flushSave();
 }
 
 export async function flushSave() {

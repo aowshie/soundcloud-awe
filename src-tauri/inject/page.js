@@ -204,19 +204,23 @@
   let timer = 0;
   let last = '';
   let reportPosition = false;
+  function flush() {
+    const forced = reportPosition;
+    reportPosition = false;
+    const snap = snapshot();
+    const { position = null, ...details } = snap;
+    const key = JSON.stringify({ ...details, positionKnown: position !== null });
+    if (key === last && !(forced && position !== null)) return;
+    last = key;
+    send('track', snap);
+  }
   function schedule(forcePosition = false) {
     reportPosition ||= forcePosition;
     if (timer) return;
+    flush();
     timer = setTimeout(() => {
       timer = 0;
-      const forced = reportPosition;
-      reportPosition = false;
-      const snap = snapshot();
-      const { position = null, ...details } = snap;
-      const key = JSON.stringify({ ...details, positionKnown: position !== null });
-      if (key === last && !(forced && position !== null)) return;
-      last = key;
-      send('track', snap);
+      flush();
     }, 200);
   }
 
@@ -404,6 +408,7 @@
     styleFrames();
     watchPlayer();
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    if (window.top === window && localStorage.getItem(THEME_KEY) === null) api.setTheme('automatic');
     reportTheme();
     window.addEventListener('load', () => reportTheme(), { once: true });
   };

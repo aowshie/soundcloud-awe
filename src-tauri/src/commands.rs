@@ -20,10 +20,9 @@ pub fn get_settings(webview: Webview, state: State<AppState>) -> Result<Settings
 }
 
 #[tauri::command]
-pub fn save_settings(app: AppHandle, webview: Webview, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
+pub fn save_settings(app: AppHandle, webview: Webview, settings: Settings) -> Result<Settings, String> {
     require(&webview, &[SETTINGS])?;
-    let (old, new) = state.settings.replace(settings).map_err(|e| format!("failed to save: {e}"))?;
-    Ok(crate::apply_settings(&app, &old, &new))
+    crate::update_settings(&app, settings).map_err(|e| format!("failed to save: {e}"))
 }
 
 #[tauri::command]
@@ -115,6 +114,7 @@ pub enum TitlebarAction {
     Settings,
     OpenTrack,
     Focus,
+    Prewarm,
 }
 
 #[tauri::command]
@@ -126,6 +126,10 @@ pub fn titlebar_action(app: AppHandle, webview: Webview, action: TitlebarAction)
         TitlebarAction::Settings => crate::window::toggle_settings(&app),
         TitlebarAction::OpenTrack => page::open_track(&app),
         TitlebarAction::Focus => {}
+        TitlebarAction::Prewarm => {
+            crate::window::prewarm_settings(&app);
+            return Ok(());
+        }
     }
     crate::window::focus_later(&app, false);
     Ok(())

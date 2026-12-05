@@ -39,16 +39,11 @@ fn toggle_streamer_mode(app: &AppHandle) {
     let state = app.state::<AppState>();
     let mut next = state.settings.get();
     next.general.streamer_mode = !next.general.streamer_mode;
-    match state.settings.replace(next) {
-        Ok((old, new)) => {
-            let new = crate::apply_settings(app, &old, &new);
-            crate::push_settings(app, &new);
-        }
-        Err(e) => {
-            log::warn!("settings: {e}");
-            refresh(app, &state.settings.get());
-        }
+    match crate::update_settings(app, next) {
+        Ok(new) => crate::push_settings(app, &new),
+        Err(e) => log::warn!("settings: {e}"),
     }
+    refresh(app, &state.settings.get());
 }
 
 pub fn init(app: &AppHandle, s: &Settings) -> tauri::Result<()> {

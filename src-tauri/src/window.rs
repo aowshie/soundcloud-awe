@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
@@ -17,8 +17,10 @@ pub const TITLEBAR_HEIGHT: f64 = 34.0;
 const PANEL_WIDTH: f64 = 400.0;
 const BG: Color = Color(18, 18, 18, 255);
 const PANEL_BG: Color = Color(24, 24, 24, 255);
-const LIGHT_BG: Color = Color(255, 255, 255, 255);
 const LIGHT_PANEL_BG: Color = Color(242, 242, 247, 255);
+const PANEL_OPEN_MS: f64 = 260.0;
+const PANEL_CLOSE_MS: f64 = 180.0;
+const LIGHT_BG: Color = Color(255, 255, 255, 255);
 const PAGE_JS: &str = include_str!("../inject/page.js");
 const HOME: &str = "https://soundcloud.com/";
 
@@ -27,6 +29,9 @@ const POPUP_HOSTS: &[&str] = &["soundcloud.com", "accounts.google.com", "appleid
 static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static PANEL_READY: AtomicBool = AtomicBool::new(false);
 static PANEL_CREATING: AtomicBool = AtomicBool::new(false);
+static PANEL_GEN: AtomicU64 = AtomicU64::new(0);
+static PANEL_SHOWN: AtomicBool = AtomicBool::new(false);
+static PANEL_PROGRESS: Mutex<f64> = Mutex::new(0.0);
 static SITE_LIGHT: AtomicBool = AtomicBool::new(false);
 static SITE_MODE: Mutex<Option<SiteTheme>> = Mutex::new(None);
 
@@ -53,9 +58,9 @@ fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
     Rect { position: LogicalPosition::new(x, y).into(), size: LogicalSize::new(w.max(1.0), h.max(1.0)).into() }
 }
 
-fn panel_rect(width: f64, height: f64) -> Rect {
+fn panel_rect(width: f64, height: f64, progress: f64) -> Rect {
     let w = PANEL_WIDTH.min(width);
-    rect(width - w, TITLEBAR_HEIGHT, w, height - TITLEBAR_HEIGHT)
+    rect(width - w * progress, TITLEBAR_HEIGHT, w, height - TITLEBAR_HEIGHT)
 }
 
 fn layout(win: &Window) {
@@ -71,8 +76,8 @@ fn layout(win: &Window) {
     if let Some(sc) = app.get_webview(SC_LABEL) {
         let _ = sc.set_bounds(rect(0.0, TITLEBAR_HEIGHT, size.width, size.height - TITLEBAR_HEIGHT));
     }
-    if settings_open() && panel_can_show() && let Some(p) = app.get_webview(SETTINGS) {
-        let _ = p.set_bounds(panel_rect(size.width, size.height));
+    if PANEL_SHOWN.load(Ordering::SeqCst) && let Some(p) = app.get_webview(SETTINGS) {
+        let _ = p.set_bounds(panel_rect(size.width, size.height, *PANEL_PROGRESS.lock().unwrap()));
     }
 }
 
@@ -168,7 +173,7 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
             let to_tray = state.settings.get().general.close_to_tray;
             if to_tray && !state.quitting.load(Ordering::SeqCst) {
                 api.prevent_close();
-                let _ = w.hide();
+                hide_main(w.app_handle());
             } else {
                 crate::quit(w.app_handle());
             }
@@ -176,6 +181,9 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
         _ => {}
     });
     layout(&win);
+    if !show {
+        set_bar_visible(app, false);
+    }
     if show {
         win.show()?;
         win.set_focus()?;
@@ -186,10 +194,29 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
 
 pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_window(MAIN) {
+        set_bar_visible(app, true);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         focus_later(app, false);
+    }
+}
+
+fn hide_main(app: &AppHandle) {
+    if let Some(w) = app.get_window(MAIN) {
+        let _ = w.hide();
+    }
+    set_bar_visible(app, false);
+}
+
+static BAR_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+fn set_bar_visible(app: &AppHandle, on: bool) {
+    if BAR_HIDDEN.swap(!on, Ordering::SeqCst) == !on {
+        return;
+    }
+    if let Some(bar) = app.get_webview(TITLEBAR) {
+        let _ = if on { bar.show() } else { bar.hide() };
     }
 }
 
@@ -208,7 +235,7 @@ pub fn toggle_main(app: &AppHandle) {
     if let Some(w) = app.get_window(MAIN) {
         let visible = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
         if visible {
-            let _ = w.hide();
+            hide_main(app);
         } else {
             show_main(app);
         }
@@ -267,6 +294,16 @@ pub fn open_settings(app: &AppHandle) {
         }
         return;
     }
+    create_panel(app, win);
+}
+
+pub fn prewarm_settings(app: &AppHandle) {
+    if app.get_webview(SETTINGS).is_none() && let Some(win) = app.get_window(MAIN) {
+        create_panel(app, win);
+    }
+}
+
+fn create_panel(app: &AppHandle, win: Window) {
     if PANEL_CREATING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -297,15 +334,94 @@ pub fn open_settings(app: &AppHandle) {
 }
 
 fn reveal_panel(app: &AppHandle) {
-    if let Some(p) = app.get_webview(SETTINGS) {
-        let win = p.window();
-        let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) else { return };
-        let size = size.to_logical::<f64>(scale);
-        let _ = p.set_bounds(panel_rect(size.width, size.height));
+    let Some(p) = app.get_webview(SETTINGS) else { return };
+    if !PANEL_SHOWN.swap(true, Ordering::SeqCst) {
+        set_panel_progress(app, 0.0);
         let _ = p.show();
-        let _ = app.emit_to(SETTINGS, "panel-open", ());
-        focus_later(app, false);
     }
+    let _ = app.emit_to(SETTINGS, "panel-open", ());
+    slide_panel(app, true);
+    focus_later(app, false);
+}
+
+fn set_panel_progress(app: &AppHandle, progress: f64) {
+    *PANEL_PROGRESS.lock().unwrap() = progress;
+    let Some(p) = app.get_webview(SETTINGS) else { return };
+    let win = p.window();
+    let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) else { return };
+    let size = size.to_logical::<f64>(scale);
+    let _ = p.set_bounds(panel_rect(size.width, size.height, progress));
+}
+
+fn finish_close(app: &AppHandle) {
+    if !settings_open() && let Some(p) = app.get_webview(SETTINGS) {
+        let _ = p.hide();
+        PANEL_SHOWN.store(false, Ordering::SeqCst);
+    }
+}
+
+fn slide_panel(app: &AppHandle, open: bool) {
+    let generation = PANEL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let from = *PANEL_PROGRESS.lock().unwrap();
+    let to = if open { 1.0 } else { 0.0 };
+    let total = if open { PANEL_OPEN_MS } else { PANEL_CLOSE_MS };
+    let duration = if animations_enabled() { total * (to - from).abs() } else { 0.0 };
+    if duration < 1.0 {
+        set_panel_progress(app, to);
+        if !open {
+            finish_close(app);
+        }
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        loop {
+            let t = (start.elapsed().as_secs_f64() * 1000.0 / duration).min(1.0);
+            let eased = if open { 1.0 - (1.0 - t).powi(4) } else { t * t };
+            let progress = from + (to - from) * eased;
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if PANEL_GEN.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                set_panel_progress(&handle, progress);
+                if t >= 1.0 && !open {
+                    finish_close(&handle);
+                }
+            });
+            if t >= 1.0 || PANEL_GEN.load(Ordering::SeqCst) != generation {
+                break;
+            }
+            wait_frame();
+        }
+    });
+}
+
+#[cfg(windows)]
+fn wait_frame() {
+    if unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_err() {
+        std::thread::sleep(Duration::from_millis(7));
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_frame() {
+    std::thread::sleep(Duration::from_millis(7));
+}
+
+#[cfg(windows)]
+fn animations_enabled() -> bool {
+    use windows::core::BOOL;
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    let mut on = BOOL(1);
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    ok.is_err() || on.as_bool()
+}
+
+#[cfg(not(windows))]
+fn animations_enabled() -> bool {
+    true
 }
 
 pub fn settings_ready(app: &AppHandle) {
@@ -321,9 +437,9 @@ pub fn close_settings(app: &AppHandle) {
         return;
     }
     let _ = app.emit_to(TITLEBAR, "settings-panel", false);
-    if let Some(p) = app.get_webview(SETTINGS) {
+    if app.get_webview(SETTINGS).is_some() {
         let _ = app.emit_to(SETTINGS, "panel-close", ());
-        let _ = p.hide();
+        slide_panel(app, false);
     }
     focus_later(app, false);
 }

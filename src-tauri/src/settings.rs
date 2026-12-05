@@ -57,7 +57,7 @@ pub struct Titlebar {
 
 impl Default for Titlebar {
     fn default() -> Self {
-        Self { show_title: true, equalizer: true, on_pause: PausedView::Track, window_buttons: WindowButtons::Macos }
+        Self { show_title: true, equalizer: true, on_pause: PausedView::Track, window_buttons: WindowButtons::Windows }
     }
 }
 
@@ -131,8 +131,8 @@ impl Default for Discord {
             details: "{title}".into(),
             state: "{artist}".into(),
             timer: TimerMode::Remaining,
-            on_pause: PauseMode::Show,
-            status_text: StatusText::State,
+            on_pause: PauseMode::Hide,
+            status_text: StatusText::Details,
         }
     }
 }

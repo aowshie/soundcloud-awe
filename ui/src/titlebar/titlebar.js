@@ -20,13 +20,14 @@ const titleText = document.createElement('span');
 const artistText = document.createElement('span');
 artistText.className = 'artist';
 
-let config = { language: 'en', showTitle: true, equalizer: true, onPause: 'track', windowButtons: 'macos' };
+let config = { language: 'en', showTitle: true, equalizer: true, onPause: 'track', windowButtons: 'windows' };
 let maximized = false;
 let page = 'SoundCloud';
 let track = null;
 let wave = null;
 let artwork = '';
 
+settings.addEventListener('pointerenter', () => invoke('titlebar_action', { action: 'prewarm' }).catch(console.error), { once: true });
 const refocus = () => invoke('titlebar_action', { action: 'focus' }).catch(console.error);
 
 document.addEventListener('mousedown', (e) => {
@@ -176,6 +177,13 @@ function setConfig(next) {
   render();
 }
 
+let blurTimer = 0;
+function setFocused(focused) {
+  clearTimeout(blurTimer);
+  if (focused) document.body.classList.remove('blurred');
+  else blurTimer = setTimeout(() => document.body.classList.add('blurred'), 120);
+}
+
 async function loadState() {
   const observed = new Set();
   const watch = (event, apply) => listen(event, ({ payload }) => {
@@ -184,7 +192,7 @@ async function loadState() {
   });
   const listeners = await Promise.allSettled([
     win.onResized(onResize),
-    win.onFocusChanged(({ payload }) => document.body.classList.toggle('blurred', !payload)),
+    win.onFocusChanged(({ payload }) => setFocused(payload)),
     watch('track', setTrack),
     watch('page-title', (title) => { page = title; if (label.disabled) render(); }),
     watch('waveform', (value) => { wave = value; }),
