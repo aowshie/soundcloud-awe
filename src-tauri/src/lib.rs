@@ -6,6 +6,7 @@ mod page;
 mod settings;
 mod sitecss;
 mod state;
+mod thumbbar;
 mod tray;
 mod track;
 mod updater;
@@ -39,6 +40,7 @@ pub(crate) fn on_track(app: &AppHandle, track: Option<Track>) {
     waveform::on_track(app, track.as_ref().and_then(|t| t.waveform.as_deref()));
     state.discord.send(discord::Msg::Track(track.clone()));
     media::update(app, track.as_ref());
+    thumbbar::update(app, track.as_ref());
     if tray_changed {
         tray::update(app, track.as_ref());
     }
@@ -71,6 +73,9 @@ pub(crate) fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) {
     }
     if lang_changed || old.general.streamer_mode != new.general.streamer_mode {
         tray::refresh(app, new);
+    }
+    if lang_changed {
+        thumbbar::refresh(app);
     }
     if lang_changed || old.titlebar != new.titlebar {
         let _ = app.emit_to(window::TITLEBAR, "titlebar-config", &commands::titlebar_config(new));

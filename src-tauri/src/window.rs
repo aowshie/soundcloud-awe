@@ -135,6 +135,7 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
         .content_protected(streamer_mode)
         .visible(false)
         .build()?;
+    crate::thumbbar::attach(&win);
 
     let size = win.inner_size()?.to_logical::<f64>(win.scale_factor()?);
 

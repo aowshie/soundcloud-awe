@@ -170,7 +170,7 @@ function setConfig(next) {
   config = next;
   document.documentElement.lang = config.language;
   document.body.classList.toggle('mac', config.windowButtons !== 'windows');
-  if (config.showTitle) center.prepend(arrows);
+  if (config.showTitle && config.windowButtons !== 'windows') center.prepend(arrows);
   else leftSide.append(arrows);
   applyTips();
   render();

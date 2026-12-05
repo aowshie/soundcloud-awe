@@ -117,15 +117,15 @@ pub fn push_css(app: &AppHandle) {
 
 #[derive(Clone, Copy)]
 pub enum Control {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Toggle,
     #[cfg(target_os = "linux")]
     Play,
     #[cfg(target_os = "linux")]
     Pause,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Next,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     Prev,
     Back,
     Forward,
@@ -135,15 +135,15 @@ pub enum Control {
 impl Control {
     fn as_str(self) -> &'static str {
         match self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Control::Toggle => "toggle",
             #[cfg(target_os = "linux")]
             Control::Play => "play",
             #[cfg(target_os = "linux")]
             Control::Pause => "pause",
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Control::Next => "next",
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             Control::Prev => "prev",
             Control::Back => "back",
             Control::Forward => "forward",
