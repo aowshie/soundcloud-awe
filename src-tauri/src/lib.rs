@@ -61,17 +61,23 @@ pub(crate) fn on_page_title(app: &AppHandle, raw: &str) {
     let _ = app.emit_to(window::TITLEBAR, "page-title", &title);
 }
 
-pub(crate) fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) {
+pub(crate) fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) -> Settings {
     let state = app.state::<AppState>();
+    let streamer_changed = old.general.streamer_mode != new.general.streamer_mode;
+    let mut new = new.clone();
+    if streamer_changed && !window::set_streamer_mode(app, new.general.streamer_mode) {
+        new.general.streamer_mode = old.general.streamer_mode;
+        if let Err(e) = state.settings.replace(new.clone()) {
+            log::warn!("settings: {e}");
+        }
+    }
+    let new = &new;
     let lang = new.general.language;
     let lang_changed = old.general.language != lang;
     if old.discord != new.discord {
         state.discord.send(discord::Msg::Settings(new.discord.clone()));
     }
-    if old.general.streamer_mode != new.general.streamer_mode {
-        window::set_streamer_mode(app, new.general.streamer_mode);
-    }
-    if lang_changed || old.general.streamer_mode != new.general.streamer_mode {
+    if lang_changed || streamer_changed {
         tray::refresh(app, new);
     }
     if lang_changed {
@@ -87,6 +93,7 @@ pub(crate) fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) {
         }
         page::push_css(app);
     }
+    new.clone()
 }
 
 pub(crate) fn push_settings(app: &AppHandle, s: &Settings) {

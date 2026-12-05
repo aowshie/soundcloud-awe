@@ -193,9 +193,14 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
-pub fn set_streamer_mode(app: &AppHandle, on: bool) {
-    if let Some(w) = app.get_window(MAIN) {
-        let _ = w.set_content_protected(on);
+pub fn set_streamer_mode(app: &AppHandle, on: bool) -> bool {
+    let Some(w) = app.get_window(MAIN) else { return false };
+    match w.set_content_protected(on) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("streamer mode: {e}");
+            false
+        }
     }
 }
 

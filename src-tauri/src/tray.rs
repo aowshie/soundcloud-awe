@@ -42,7 +42,7 @@ fn toggle_streamer_mode(app: &AppHandle) {
     next.general.streamer_mode = !next.general.streamer_mode;
     match state.settings.replace(next) {
         Ok((old, new)) => {
-            crate::apply_settings(app, &old, &new);
+            let new = crate::apply_settings(app, &old, &new);
             crate::push_settings(app, &new);
         }
         Err(e) => {

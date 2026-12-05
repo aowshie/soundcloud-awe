@@ -23,8 +23,7 @@ pub fn get_settings(webview: Webview, state: State<AppState>) -> Result<Settings
 pub fn save_settings(app: AppHandle, webview: Webview, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
     require(&webview, &[SETTINGS])?;
     let (old, new) = state.settings.replace(settings).map_err(|e| format!("failed to save: {e}"))?;
-    crate::apply_settings(&app, &old, &new);
-    Ok(new)
+    Ok(crate::apply_settings(&app, &old, &new))
 }
 
 #[tauri::command]
