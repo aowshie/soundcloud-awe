@@ -80,7 +80,7 @@ The SoundCloud page runs in an isolated webview that can call exactly one comman
 
 Issues and pull requests are welcome. Please keep changes small and focused, and check that `cargo clippy` and `cargo test` pass in `src-tauri`.
 
-## 🙏 Credits
+## Credits
 
 The app icon and the Discord application used for Rich Presence come from [soundcloud-rpc](https://github.com/richardhbtz/soundcloud-rpc) by Richard Habitzreuter (MIT).
 
