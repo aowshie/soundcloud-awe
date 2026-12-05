@@ -14,7 +14,6 @@ fn build_menu(app: &AppHandle, s: &Settings) -> tauri::Result<Menu<Wry>> {
     Menu::with_items(
         app,
         &[
-            &item("show", "Show / Hide", "Показать / скрыть")?,
             &item("settings", "Settings", "Настройки")?,
             &CheckMenuItem::with_id(
                 app,
@@ -59,7 +58,6 @@ pub fn init(app: &AppHandle, s: &Settings) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
-            "show" => crate::window::toggle_main(app),
             "settings" => crate::window::open_settings(app),
             "streamer" => toggle_streamer_mode(app),
             "quit" => crate::quit(app),
