@@ -20,11 +20,18 @@ pub struct General {
     pub close_to_tray: bool,
     pub start_minimized: bool,
     pub streamer_mode: bool,
+    pub check_updates_on_startup: bool,
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { language: Lang::En, close_to_tray: true, start_minimized: false, streamer_mode: false }
+        Self {
+            language: Lang::En,
+            close_to_tray: true,
+            start_minimized: false,
+            streamer_mode: false,
+            check_updates_on_startup: true,
+        }
     }
 }
 

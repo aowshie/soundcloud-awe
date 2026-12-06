@@ -32,14 +32,65 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Check release version
+        id: version
+        shell: pwsh
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $frontend = Get-Content package.json -Raw | ConvertFrom-Json
+          $cargo = cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
+          $tag = "v$($config.version)"
+          if ($config.version -ne $frontend.version -or $config.version -ne $cargo.packages[0].version) {
+            throw 'Tauri, npm and Cargo versions must match.'
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) {
+            throw "The release tag must be $tag."
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
       - uses: tauri-apps/tauri-action@v0
+        id: bundle
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: SoundCloud Awe ${{ github.ref_name }}
+          tagName: ${{ steps.version.outputs.tag }}
+          releaseName: SoundCloud ℮ ${{ steps.version.outputs.tag }}
           releaseDraft: true
           includeUpdaterJson: true
           tauriScript: pnpm tauri
+
+      - name: Verify updater assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.bundle.outputs.releaseId }}
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $api = "repos/$env:GITHUB_REPOSITORY/releases"
+          $release = gh api "$api/$env:RELEASE_ID" | ConvertFrom-Json
+          $manifestAsset = $release.assets | Where-Object name -eq 'latest.json'
+          if (!$manifestAsset) { throw 'The release is missing latest.json.' }
+          $manifest = gh api -H 'Accept: application/octet-stream' "$api/assets/$($manifestAsset.id)" | ConvertFrom-Json
+          if ($manifest.version -cne $config.version) { throw 'The updater manifest version does not match the build.' }
+
+          $publicKey = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($config.plugins.updater.pubkey)) -split '\r?\n'
+          $publicKeyBytes = [Convert]::FromBase64String($publicKey[1])
+          $keyId = [Convert]::ToHexString($publicKeyBytes, 2, 8)
+          $signedVersion = "version:$($config.version)"
+          $targets = 'windows-x86_64', 'windows-x86_64-nsis' | Where-Object { $manifest.platforms.$_ }
+          if (!$targets) { throw 'The manifest is missing a Windows x64 update.' }
+          foreach ($name in $targets) {
+            $platform = $manifest.platforms.$name
+            if (!$platform.url -or !$platform.signature) { throw "The manifest is missing $name." }
+            if ($platform.url -notlike '*-setup.exe' -or $platform.url -cnotin $release.assets.browser_download_url) {
+              throw "The manifest points to a missing NSIS installer for $name."
+            }
+            $signature = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($platform.signature)) -split '\r?\n'
+            $signatureBytes = [Convert]::FromBase64String($signature[1])
+            if ([Convert]::ToHexString($signatureBytes, 2, 8) -ne $keyId -or
+                $signedVersion -cnotin ($signature[2] -split '\s+')) {
+              throw "The updater signature for $name must use the configured key and cover version $($config.version)."
+            }
+          }

@@ -13,6 +13,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
     "allow-titlebar-action",
-    "allow-titlebar-state"
+    "allow-titlebar-state",
+    "allow-install-update"
   ]
 }

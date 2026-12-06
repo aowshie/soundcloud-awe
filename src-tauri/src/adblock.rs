@@ -233,7 +233,7 @@ impl AdblockState {
 
     async fn download() -> Result<Vec<String>, String> {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("SoundCloudAwe/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("SoundCloudDesktop/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| e.to_string())?;

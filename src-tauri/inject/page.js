@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   if (window.top !== window.self || location.origin !== 'https://soundcloud.com') return;
-  if (window.__scAwe) return;
+  if (window.__scDesktop) return;
 
   const SEL = {
     playControls: '.playControls',
@@ -233,10 +233,10 @@
       if (!styleEl || !doc || doc.location.origin !== location.origin) return;
       const root = doc.head || doc.documentElement;
       if (!root) return;
-      let el = doc.getElementById('sc-awe-style');
+      let el = doc.getElementById('sc-desktop-style');
       if (!el) {
         el = doc.createElement('style');
-        el.id = 'sc-awe-style';
+        el.id = 'sc-desktop-style';
       }
       if (el.textContent !== styleEl.textContent) el.textContent = styleEl.textContent;
       if (el.parentNode !== root) root.appendChild(el);
@@ -257,7 +257,7 @@
     setCss(css) {
       if (!styleEl) {
         styleEl = document.createElement('style');
-        styleEl.id = 'sc-awe-style';
+        styleEl.id = 'sc-desktop-style';
       }
       const content = String(css || '');
       if (styleEl.textContent !== content) styleEl.textContent = content;
@@ -291,7 +291,7 @@
       reportTheme(true);
     },
   };
-  Object.defineProperty(window, '__scAwe', { value: Object.freeze(api) });
+  Object.defineProperty(window, '__scDesktop', { value: Object.freeze(api) });
 
   send('hello', {}).then((cfg) => {
     if (!styleEl && cfg && typeof cfg.css === 'string') api.setCss(cfg.css);

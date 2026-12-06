@@ -14,6 +14,7 @@
     "allow-settings-panel",
     "allow-check-update",
     "allow-install-update",
-    "allow-site-theme"
+    "allow-site-theme",
+    { "identifier": "opener:allow-open-url", "allow": [{ "url": "https://aowshie.cc/" }] }
   ]
 }

@@ -114,7 +114,10 @@ svg { display: block; fill: none; stroke: currentColor; stroke-linecap: round; s
 }
 .eq.animating i { will-change: transform; }
 
-.panel.has-update::after {
+.update[hidden] { display: none; }
+.update:disabled { opacity: 0.55; }
+.update svg { width: 18px; height: 18px; stroke-width: 1.3; }
+.update::after {
   content: "";
   position: absolute;
   top: 3px;
@@ -122,7 +125,11 @@ svg { display: block; fill: none; stroke: currentColor; stroke-linecap: round; s
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: #ffcc33;
+  box-shadow: 0 0 0 1px var(--bg);
+}
+body:not(.mac) .bar:has(.update:not([hidden])) .label {
+  width: min(380px, 42vw, calc(100vw - 360px));
 }
 
 .ico {

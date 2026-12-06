@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="200" alt="SoundCloud Awe">
-  <h1>SoundCloud Awe</h1>
+  <img src="src-tauri/icons/128x128@2x.png" width="200" alt="SoundCloud ℮">
+  <h1>SoundCloud ℮</h1>
   <p><b>A lightweight SoundCloud desktop client for Windows, built with Rust and Tauri.</b></p>
 </div>
 
@@ -49,6 +49,12 @@ Run in development mode:
 pnpm tauri dev
 ```
 
+Stop any running dev instance, then preview the update button in the Windows title bar without starting an installation:
+
+```sh
+pnpm preview:update
+```
+
 Build the installer:
 
 ```sh
@@ -59,9 +65,12 @@ The installer is written to `src-tauri/target/release/bundle/nsis/`.
 
 Release builds also produce updater artifacts, which have to be signed. Set `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, if the key has one) before building, or set `bundle.createUpdaterArtifacts` to `false` in `src-tauri/tauri.conf.json` for a local build. See the [Tauri updater guide](https://tauri.app/plugin/updater/) for generating your own key.
 
+For a public update, tag the new version as `v<version>` and publish the draft as the latest stable GitHub release. The release workflow attaches `latest.json` and the signed NSIS installer. Keep using the original updater signing key so existing installations can verify the update.
+
 ## 📖 Usage
 
-- **Settings**: the gear between the back and forward arrows in the title bar. Press `Esc` to close the panel.
+- **Settings**: open the settings panel from the title bar. Press `Esc` to close it.
+- **Updates**: click the circled down arrow next to Settings to install an available update. You can turn off the startup check or check manually in Settings.
 - **Tray**: left-click to show or hide the window; right-click for Settings, Streamer mode and Quit.
 - **Discord**: Discord must be running. The first and second lines accept `{title}`, `{artist}`, `{album}`, `{genre}`, `{duration}`, `{position}`, `{likes}`, `{plays}`, `{reposts}`, `{comments}` and `{status}`.
 
@@ -88,4 +97,4 @@ The app icon and the Discord application used for Rich Presence come from [sound
 
 [MIT](LICENSE)
 
-SoundCloud Awe is an unofficial client and is not affiliated with, endorsed by, or connected to SoundCloud.
+SoundCloud ℮ is an unofficial client and is not affiliated with, endorsed by, or connected to SoundCloud.

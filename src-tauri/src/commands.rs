@@ -6,6 +6,7 @@ use crate::page::{self, Control};
 use crate::settings::{Discord, Lang, Settings};
 use crate::state::AppState;
 use crate::track::Track;
+use crate::updater::UpdateStatus;
 use crate::waveform::Waveform;
 use crate::window::{SETTINGS, TITLEBAR};
 
@@ -40,6 +41,9 @@ pub struct TitlebarState {
     waveform: Option<Waveform>,
     settings_open: bool,
     light: bool,
+    update: UpdateStatus,
+    #[cfg(debug_assertions)]
+    preview_update: bool,
 }
 
 #[derive(Serialize)]
@@ -64,6 +68,9 @@ pub fn titlebar_state(webview: Webview, state: State<AppState>) -> Result<Titleb
         waveform: state.waveform.current.lock().unwrap().clone(),
         settings_open: crate::window::settings_open(),
         light: crate::window::site_light(),
+        update: state.update.lock().unwrap().clone(),
+        #[cfg(debug_assertions)]
+        preview_update: std::env::var_os("SC_DESKTOP_PREVIEW_UPDATE").is_some(),
     })
 }
 
@@ -84,6 +91,7 @@ pub struct AppInfo {
     update_configured: bool,
     light: bool,
     theme_mode: Option<page::SiteTheme>,
+    update: UpdateStatus,
 }
 
 #[tauri::command]
@@ -96,6 +104,7 @@ pub fn app_info(app: AppHandle, webview: Webview, state: State<AppState>) -> Res
         update_configured: crate::updater::configured(&app),
         light: crate::window::site_light(),
         theme_mode: crate::window::site_mode(),
+        update: state.update.lock().unwrap().clone(),
     })
 }
 
@@ -160,6 +169,10 @@ pub async fn check_update(app: AppHandle, webview: Webview) -> Result<Option<cra
 
 #[tauri::command]
 pub async fn install_update(app: AppHandle, webview: Webview) -> Result<(), String> {
-    require(&webview, &[SETTINGS])?;
-    crate::updater::install(&app).await
+    require(&webview, &[SETTINGS, TITLEBAR])?;
+    let result = crate::updater::install(&app).await;
+    if result.is_err() && webview.label() == TITLEBAR {
+        crate::window::open_settings(&app);
+    }
+    result
 }

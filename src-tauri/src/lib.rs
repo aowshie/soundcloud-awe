@@ -180,6 +180,7 @@ pub fn run() {
                 quitting: AtomicBool::new(false),
                 page_title: Mutex::new("SoundCloud".into()),
                 waveform: Default::default(),
+                update: Default::default(),
             });
             if s.adblock.enabled {
                 app.state::<AppState>().adblock.start(&handle);

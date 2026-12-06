@@ -11,6 +11,7 @@ const icon = $('icon');
 const text = $('text');
 const equalizer = $('eq');
 const settings = $('settings');
+const updateButton = $('update');
 const maxButton = $('max');
 const arrows = document.querySelector('.arrows');
 const leftSide = document.querySelector('.side.left');
@@ -26,8 +27,13 @@ let page = 'SoundCloud';
 let track = null;
 let wave = null;
 let artwork = '';
+let updateStatus;
+let previewUpdate = false;
 
 settings.addEventListener('pointerenter', () => invoke('titlebar_action', { action: 'prewarm' }).catch(console.error), { once: true });
+updateButton.addEventListener('click', () => {
+  if (!previewUpdate) invoke('install_update').catch(console.error);
+});
 const refocus = () => invoke('titlebar_action', { action: 'focus' }).catch(console.error);
 
 document.addEventListener('mousedown', (e) => {
@@ -167,6 +173,14 @@ function setLight(light) {
   document.documentElement.classList.toggle('theme-light', !!light);
 }
 
+function setUpdate(status) {
+  updateStatus = status;
+  updateButton.hidden = !previewUpdate && !status.available && !status.installing;
+  updateButton.disabled = status.installing;
+  updateButton.dataset.tip = status.installing ? 'installing' : 'installUpdate';
+  applyTips();
+}
+
 function setConfig(next) {
   config = next;
   document.documentElement.lang = config.language;
@@ -186,10 +200,10 @@ function setFocused(focused) {
 
 async function loadState() {
   const observed = new Set();
-  const watch = (event, apply) => listen(event, ({ payload }) => {
+  const watch = (event, apply, options) => listen(event, ({ payload }) => {
     observed.add(event);
     apply(payload);
-  });
+  }, options);
   const listeners = await Promise.allSettled([
     win.onResized(onResize),
     win.onFocusChanged(({ payload }) => setFocused(payload)),
@@ -199,7 +213,7 @@ async function loadState() {
     watch('titlebar-config', setConfig),
     watch('site-theme', setLight),
     watch('settings-panel', (open) => settings.classList.toggle('active', !!open)),
-    listen('update-available', () => settings.classList.add('has-update')),
+    watch('update-status', setUpdate, { target: 'titlebar' }),
   ]);
   for (const result of listeners) {
     if (result.status === 'rejected') console.error(result.reason);
@@ -213,6 +227,8 @@ async function loadState() {
   if (!observed.has('waveform')) wave = state.waveform;
   if (!observed.has('site-theme')) setLight(state.light);
   if (!observed.has('settings-panel')) settings.classList.toggle('active', state.settingsOpen);
+  previewUpdate = state.previewUpdate === true;
+  setUpdate(observed.has('update-status') ? updateStatus : state.update);
   if (!observed.has('titlebar-config')) setConfig(state.config);
   else render();
 }

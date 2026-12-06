@@ -63,9 +63,13 @@ ${StrLoc}
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
 !define WINDOWSUNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall"
-!define UNINSTKEY "${WINDOWSUNINSTKEY}\${PRODUCTNAME}"
+!define UNINSTKEY "${WINDOWSUNINSTKEY}\${BUNDLEID}"
 !define MANUKEY "Software\${MANUFACTURER}"
 !define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+!define LEGACY_PRODUCT "SoundCloud Awe"
+!define LEGACY_UNINSTKEY "${WINDOWSUNINSTKEY}\${LEGACY_PRODUCT}"
+!define LEGACY_MANUPRODUCTKEY "${MANUKEY}\${LEGACY_PRODUCT}"
+!define LEGACY_BINARY "soundcloud-awe.exe"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
@@ -82,6 +86,7 @@ Var AppStartMenuFolder
 Var WixUninstallKey
 
 Var PreviousInstallDir
+Var LegacyInstallDir
 
 Var OldMainBinaryName
 
@@ -258,6 +263,8 @@ Function .onInit
 
   !insertmacro SetContext
 
+  Call DetectLegacyInstallation
+
   ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
     StrCpy $CmdLineInstallDir $INSTDIR
   ${Else}
@@ -323,6 +330,9 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ${If} $LegacyInstallDir != ""
+    !insertmacro CheckIfAppIsRunning "$LegacyInstallDir\${LEGACY_BINARY}" "${PRODUCTNAME}"
+  ${EndIf}
 
   File "${MAINBINARYSRCPATH}"
 
@@ -394,6 +404,8 @@ Section Install
   ${OrIf} ${Silent}
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
+
+  Call MigrateLegacyInstallation
 
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
@@ -563,8 +575,59 @@ Function RestorePreviousInstallLocation
   ${EndIf}
 
   ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
-  StrCmp $PreviousInstallDir "" +2 0
+  ${If} $PreviousInstallDir == ""
+  ${AndIf} $LegacyInstallDir != "$LOCALAPPDATA\${LEGACY_PRODUCT}"
+    StrCpy $PreviousInstallDir $LegacyInstallDir
+  ${EndIf}
+  ${If} $PreviousInstallDir != ""
     StrCpy $INSTDIR $PreviousInstallDir
+  ${EndIf}
+FunctionEnd
+
+Function DetectLegacyInstallation
+  ReadRegStr $0 SHCTX "${LEGACY_MANUPRODUCTKEY}" ""
+  ReadRegStr $1 SHCTX "${LEGACY_UNINSTKEY}" "UninstallString"
+  ${If} $0 != ""
+  ${AndIf} $1 == "$\"$0\uninstall.exe$\""
+  ${AndIf} ${FileExists} "$0\${LEGACY_BINARY}"
+    StrCpy $LegacyInstallDir $0
+  ${EndIf}
+FunctionEnd
+
+Function MigrateLegacyInstallation
+  ${If} $LegacyInstallDir == ""
+    Return
+  ${EndIf}
+
+  ${If} $NoShortcutMode <> 1
+  ${AndIfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+    CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+  ${EndIf}
+  !insertmacro IsShortcutTarget "$SMPROGRAMS\${LEGACY_PRODUCT}.lnk" "$LegacyInstallDir\${LEGACY_BINARY}"
+  Pop $ShortcutTargetMatches
+  ${If} $ShortcutTargetMatches = 1
+    Delete "$SMPROGRAMS\${LEGACY_PRODUCT}.lnk"
+  ${EndIf}
+
+  !insertmacro IsShortcutTarget "$DESKTOP\${LEGACY_PRODUCT}.lnk" "$LegacyInstallDir\${LEGACY_BINARY}"
+  Pop $ShortcutTargetMatches
+  ${If} $ShortcutTargetMatches = 1
+    ${If} $NoShortcutMode <> 1
+    ${AndIfNot} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "$DESKTOP\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    Delete "$DESKTOP\${LEGACY_PRODUCT}.lnk"
+  ${EndIf}
+
+  Delete "$LegacyInstallDir\${LEGACY_BINARY}"
+  ${If} $LegacyInstallDir != $INSTDIR
+    Delete "$LegacyInstallDir\uninstall.exe"
+    RMDir "$LegacyInstallDir"
+  ${EndIf}
+  DeleteRegKey SHCTX "${LEGACY_UNINSTKEY}"
+  DeleteRegKey SHCTX "${LEGACY_MANUPRODUCTKEY}"
 FunctionEnd
 
 Function Skip

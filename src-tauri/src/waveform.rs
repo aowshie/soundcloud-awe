@@ -65,7 +65,7 @@ fn squeeze(raw: &Raw) -> Option<Vec<u8>> {
 fn http_client() -> Result<&'static reqwest::Client, String> {
     HTTP.get_or_init(|| {
         reqwest::Client::builder()
-            .user_agent(concat!("SoundCloudAwe/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("SoundCloudDesktop/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if !is_waveform_origin(attempt.url()) {

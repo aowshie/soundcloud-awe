@@ -18,7 +18,11 @@
   let panelOpen = $state(false);
   let pageVisible = $state(!document.hidden);
   let preview = $state(null);
-  let update = $state({ state: 'idle', version: '', error: '' });
+  let update = $state({ available: null, installing: false, error: null });
+  let checking = $state(false);
+  let upToDate = $state(false);
+  let checkError = $state('');
+  let authorError = $state('');
   let screen = $state('main');
   let scrollTops = $state({ main: 0, discord: 0 });
   const scrolled = $derived(scrollTops[screen] > 30);
@@ -88,6 +92,7 @@
   onMount(() => {
     let mounted = true;
     let trackRevision = 0;
+    let updateRevision = 0;
     const onKeydown = (e) => {
       if (e.key !== 'Escape' || e.isComposing || e.repeat) return;
       if (screen !== 'main') go('main');
@@ -107,10 +112,18 @@
       listen('settings', ({ payload }) => applySettings(payload)),
       listen('site-theme', ({ payload }) => setLight(payload)),
       listen('site-theme-mode', ({ payload }) => { themeMode = payload; }),
+      listen('update-status', ({ payload }) => {
+        updateRevision++;
+        update = payload;
+        checkError = '';
+        if (payload.available) upToDate = false;
+      }, { target: 'settings' }),
       listen('panel-open', () => {
         panelOpen = true;
+        const revision = updateRevision;
         invoke('app_info').then((info) => {
           app.info = info;
+          if (revision === updateRevision) update = info.update;
           setLight(info.light);
           if (info.themeMode) themeMode = info.themeMode;
         }).catch(console.error);
@@ -165,17 +178,26 @@
   });
 
   async function checkUpdate() {
-    update = { state: 'checking', version: '', error: '' };
+    checking = true;
+    upToDate = false;
+    checkError = '';
     try {
-      const u = await invoke('check_update');
-      update = u ? { state: 'available', version: u.version, error: '' } : { state: 'none', version: '', error: '' };
+      upToDate = !(await invoke('check_update'));
     } catch (e) {
-      update = { state: 'error', version: '', error: String(e) };
+      checkError = String(e);
+    } finally {
+      checking = false;
     }
   }
   async function installUpdate() {
-    update = { ...update, state: 'installing' };
-    try { await invoke('install_update'); } catch (e) { update = { state: 'error', version: '', error: String(e) }; }
+    checkError = '';
+    try { await invoke('install_update'); } catch (e) { checkError = String(e); }
+  }
+
+  async function openAuthor() {
+    authorError = '';
+    try { await invoke('plugin:opener|open_url', { url: 'https://aowshie.cc/' }); }
+    catch (e) { authorError = String(e); }
   }
 
   const countFormat = $derived(new Intl.NumberFormat(lang === 'ru' ? 'ru-RU' : 'en-US'));
@@ -231,13 +253,14 @@
                 <span class="name">{t('startMinimized')}</span>
                 <Toggle bind:checked={app.settings.general.startMinimized} label={t('startMinimized')} />
               </label>
-              <label class="row">
-                <Icon name="streamer" />
-                <span class="name">{t('streamerMode')}</span>
-                <Toggle bind:checked={app.settings.general.streamerMode} label={t('streamerMode')} />
-              </label>
+              {#if app.info?.updateConfigured}
+                <label class="row">
+                  <Icon name="refresh" />
+                  <span class="name">{t('checkUpdatesOnStartup')}</span>
+                  <Toggle bind:checked={app.settings.general.checkUpdatesOnStartup} label={t('checkUpdatesOnStartup')} />
+                </label>
+              {/if}
             </div>
-            <p class="foot">{t('streamerFoot')}</p>
           </section>
 
           <section>
@@ -260,7 +283,13 @@
                   { value: 'windows', label: 'Windows' },
                 ]} />
               </div>
+              <label class="row">
+                <Icon name="streamer" />
+                <span class="name">{t('streamerMode')}</span>
+                <Toggle bind:checked={app.settings.general.streamerMode} label={t('streamerMode')} />
+              </label>
             </div>
+            <p class="foot">{t('streamerFoot')}</p>
           </section>
 
           <section>
@@ -311,26 +340,30 @@
           </section>
 
           <footer>
-            <span>SoundCloud Awe {app.info?.version ?? ''}</span>
-            {#if app.info?.updateConfigured || app.error}
+            <span>SoundCloud ℮ {app.info?.version ?? ''}</span>
+            {#if app.info?.updateConfigured}
               <div class="footer-actions">
-                {#if app.info?.updateConfigured}
-                  {#if update.state === 'available'}
-                    <button class="link" onclick={installUpdate}>{t('updateAvailable', { v: update.version })}</button>
-                  {:else if update.state === 'checking'}
-                    <span>{t('checking')}</span>
-                  {:else if update.state === 'installing'}
-                    <span>{t('installing')}</span>
+                {#if update.installing}
+                  <span>{t('installing')}</span>
+                {:else if checking}
+                  <span>{t('checking')}</span>
+                {:else}
+                  {#if checkError || update.error}<span class="err" role="alert">{checkError || update.error}</span>{/if}
+                  {#if update.available}
+                    <button class="link" onclick={installUpdate}>{t('updateAvailable', { v: update.available.version })}</button>
                   {:else}
-                    {#if update.state === 'none'}<span>{t('upToDate')}</span>{/if}
-                    {#if update.state === 'error'}<span class="err" role="alert">{update.error}</span>{/if}
+                    {#if upToDate}<span>{t('upToDate')}</span>{/if}
                     <button class="link" onclick={checkUpdate}>{t('checkUpdates')}</button>
                   {/if}
                 {/if}
-                {#if app.error}
-                  <span class="err" role="alert">{app.error}</span>
-                  <button class="link" onclick={flushSave}>{t('retrySave')}</button>
-                {/if}
+              </div>
+            {/if}
+            <button class="link author" onclick={openAuthor}>by aowshie</button>
+            {#if authorError}<span class="err" role="alert">{authorError}</span>{/if}
+            {#if app.error}
+              <div class="footer-actions">
+                <span class="err" role="alert">{app.error}</span>
+                <button class="link" onclick={flushSave}>{t('retrySave')}</button>
               </div>
             {/if}
           </footer>
@@ -452,13 +485,13 @@
   .back svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .back:hover { filter: brightness(1.12); }
 
-  .large { margin: 0 4px 18px; font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; }
+  .large { margin: 0 4px 18px; font-size: 28px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; text-align: center; }
 
   .screens { position: absolute; inset: 0; }
   .screen { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; padding: 48px 16px 28px; }
 
   section { margin-bottom: 26px; }
-  h2 { margin: 0 0 7px 16px; font-size: 13px; font-weight: 500; color: var(--fg-3); }
+  h2 { margin: 0 0 7px; font-size: 13px; font-weight: 500; color: var(--fg-3); text-align: center; }
 
   .group { border-radius: 16px; background: var(--card); overflow: hidden; }
   .row {
@@ -493,11 +526,11 @@
   button.row:disabled { cursor: default; }
   .name { flex: 1 1 auto; min-width: 0; }
   .row.stack { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 16px 12px; }
-  .row.stack .name { font-size: 12.5px; color: var(--fg-2); }
+  .row.stack .name { font-size: 12.5px; color: var(--fg-2); text-align: center; }
   .value { flex: none; color: var(--fg-3); }
   .chev { flex: none; width: 15px; height: 15px; margin: 0 -3px 0 -6px; fill: none; stroke: var(--fg-3); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; opacity: 0.7; }
 
-  .foot { margin: 7px 16px 0; font-size: 12px; line-height: 1.4; color: var(--fg-3); overflow-wrap: anywhere; }
+  .foot { margin: 7px 16px 0; font-size: 12px; line-height: 1.4; color: var(--fg-3); overflow-wrap: anywhere; text-align: center; }
   .err { color: #ff453a; }
   .preview { border-radius: 16px; }
 
@@ -527,4 +560,14 @@
     transition: color var(--motion-fast), scale var(--motion-fast);
   }
   .link:hover { color: var(--fg); text-decoration: underline; }
+  .author {
+    justify-self: center;
+    opacity: 0.6;
+    transition: opacity var(--motion-fast), scale var(--motion-fast);
+  }
+  .author:hover {
+    color: var(--fg-2);
+    opacity: 0.85;
+    text-decoration: none;
+  }
 </style>

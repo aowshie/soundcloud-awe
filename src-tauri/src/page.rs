@@ -111,7 +111,7 @@ fn sc_webview(app: &AppHandle) -> Option<Webview> {
 pub fn push_css(app: &AppHandle) {
     if let Some(w) = sc_webview(app) {
         let css = serde_json::to_string(&page_css(app)).unwrap_or_else(|_| "\"\"".into());
-        let _ = w.eval(format!("window.__scAwe && window.__scAwe.setCss({css})"));
+        let _ = w.eval(format!("window.__scDesktop && window.__scDesktop.setCss({css})"));
     }
 }
 
@@ -154,19 +154,19 @@ impl Control {
 
 pub fn control(app: &AppHandle, cmd: Control) {
     if let Some(w) = sc_webview(app) {
-        let _ = w.eval(format!("window.__scAwe && window.__scAwe.control('{}')", cmd.as_str()));
+        let _ = w.eval(format!("window.__scDesktop && window.__scDesktop.control('{}')", cmd.as_str()));
     }
 }
 
 pub fn set_theme(app: &AppHandle, mode: SiteTheme) {
     if let Some(w) = sc_webview(app) {
-        let _ = w.eval(format!("window.__scAwe && window.__scAwe.setTheme('{}')", mode.as_str()));
+        let _ = w.eval(format!("window.__scDesktop && window.__scDesktop.setTheme('{}')", mode.as_str()));
     }
 }
 
 pub fn sync_theme(app: &AppHandle) {
     if let Some(w) = sc_webview(app) {
-        let _ = w.eval("window.__scAwe && window.__scAwe.syncTheme()");
+        let _ = w.eval("window.__scDesktop && window.__scDesktop.syncTheme()");
     }
 }
 

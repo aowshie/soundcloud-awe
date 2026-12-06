@@ -14,6 +14,7 @@
     title: { stroke: ['M4.5 8.5A1.5 1.5 0 0 1 6 7h12a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 18 17H6a1.5 1.5 0 0 1-1.5-1.5z', 'M8.5 12h7'] },
     equalizer: { stroke: ['M6 14.5v-5', 'M10 18V6', 'M14 16V8', 'M18 13.5v-3'] },
     pause: { stroke: ['M9.5 7v10', 'M14.5 7v10'] },
+    refresh: { stroke: ['M19 12a7 7 0 1 1-2-5', 'M19 4v5h-5'] },
     shield: { stroke: ['M12 3.8l6.8 2.6v4.9c0 4.2-2.8 7.4-6.8 9-4-1.6-6.8-4.8-6.8-9V6.4z'] },
     discord: { fill: [DISCORD], small: true },
   };

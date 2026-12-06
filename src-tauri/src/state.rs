@@ -5,6 +5,7 @@ use crate::adblock::AdblockState;
 use crate::discord::DiscordHandle;
 use crate::settings::SettingsStore;
 use crate::track::Track;
+use crate::updater::UpdateStatus;
 use crate::waveform::WaveformState;
 
 pub struct AppState {
@@ -15,4 +16,5 @@ pub struct AppState {
     pub quitting: AtomicBool,
     pub page_title: Mutex<String>,
     pub waveform: WaveformState,
+    pub update: Mutex<UpdateStatus>,
 }
