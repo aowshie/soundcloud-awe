@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="ui/src/assets/icons/3.png" width="200" alt="SoundCloud ℮">
+  <img src="ui/src/assets/icons/1.png" width="200" alt="SoundCloud ℮">
   <h1>SoundCloud ℮</h1>
   <p><b>A lightweight SoundCloud desktop client for Windows, built with Rust and Tauri.</b></p>
 </div>
