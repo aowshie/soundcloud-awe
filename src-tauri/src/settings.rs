@@ -52,9 +52,9 @@ impl AppIcon {
         };
         let (width, height) = (metric(x), metric(y));
         let source = self.image()?;
-        let mut pixels = image::RgbaImage::from_raw(source.width(), source.height(), source.rgba().to_vec())
-            .expect("decoded icon has four channels");
-        // Filter in premultiplied alpha, the pixel format used by Windows 32-bit icons.
+        let Some(mut pixels) = image::RgbaImage::from_raw(source.width(), source.height(), source.rgba().to_vec()) else {
+            return Ok(source);
+        };
         for pixel in pixels.pixels_mut() {
             let alpha = u16::from(pixel[3]);
             for channel in &mut pixel.0[..3] {
@@ -207,7 +207,6 @@ impl Default for Discord {
     }
 }
 
-// HTML input maxlength counts UTF-16 code units.
 const MAX_TEMPLATE_UTF16: usize = 128;
 
 impl Settings {
@@ -297,7 +296,7 @@ mod tests {
             assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().app_icon, icon);
             let image = icon.image().unwrap();
             assert!(image.width() > 0 && image.height() > 0);
-            assert!(image.rgba().chunks_exact(4).any(|pixel| pixel[3] != 0));
+            assert!(image.rgba().as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
         }
     }
 

@@ -34,7 +34,7 @@ fn tray_icons_are_resampled_with_smooth_edges() {
     for icon in [AppIcon::One, AppIcon::Two, AppIcon::Three, AppIcon::Four] {
         let image = tray_image(icon).unwrap();
         assert!((1..256).contains(&image.width()));
-        assert!(image.rgba().chunks_exact(4).any(|p| (1..255).contains(&p[3])));
+        assert!(image.rgba().as_chunks::<4>().0.iter().any(|p| (1..255).contains(&p[3])));
     }
 }
 

@@ -153,13 +153,12 @@ fn set_taskbar_image(hwnd: windows::Win32::Foundation::HWND, image: &tauri::imag
     use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, HICON, ICON_BIG, SendMessageW, WM_SETICON};
     use windows::core::Owned;
 
-    // WM_SETICON borrows the handle. Keep the main window's icon alive on its UI thread.
     thread_local! {
         static TASKBAR_ICON: std::cell::Cell<Option<Owned<HICON>>> = const { std::cell::Cell::new(None) };
     }
     let (width, height) = (image.width(), image.height());
     let mut bgra = image.rgba().to_vec();
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let mask = vec![0u8; (width.div_ceil(16) * 2 * height) as usize];
