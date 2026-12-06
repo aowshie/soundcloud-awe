@@ -10,6 +10,7 @@
   import Segmented from './components/Segmented.svelte';
   import DiscordCard from './components/DiscordCard.svelte';
   import Icon from './components/Icon.svelte';
+  import { appIcons } from './lib/appIcons.js';
 
   let loadError = $state('');
   let loading = $state(false);
@@ -217,6 +218,7 @@
     <div class="nav-t">
       <span class:on={screen === 'main' && (scrolled || loadError)}>{t('settings')}</span>
       <span class:on={screen === 'discord' && scrolled}>{t('discord')}</span>
+      <span class:on={screen === 'appIcon' && scrolled}>{t('appIcon')}</span>
     </div>
     <div></div>
   </nav>
@@ -266,6 +268,12 @@
           <section>
             <h2>{t('appearance')}</h2>
             <div class="group">
+              <button class="row" onclick={() => go('appIcon')}>
+                <Icon name="appIcon" />
+                <span class="name">{t('appIcon')}</span>
+                <img width="26" height="26" src={appIcons[app.settings.appIcon]} alt={t('iconVariant', { n: app.settings.appIcon })} />
+                <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
+              </button>
               <div class="row wrap">
                 <Icon name="theme" />
                 <span class="name">{t('theme')}</span>
@@ -367,6 +375,19 @@
               </div>
             {/if}
           </footer>
+        </div>
+      {:else if screen === 'appIcon'}
+        <div class="screen" use:scroller={'appIcon'} transition:slide={{ x: 90 }}>
+          <h1 class="large">{t('appIcon')}</h1>
+          <div class="group" role="radiogroup" aria-label={t('appIcon')}>
+            {#each Object.entries(appIcons) as [id, src] (id)}
+              <label class="row">
+                <img width="48" height="48" {src} alt="" />
+                <span class="name">{t('iconVariant', { n: id })}</span>
+                <input type="radio" name="app-icon" value={id} bind:group={app.settings.appIcon} />
+              </label>
+            {/each}
+          </div>
         </div>
       {:else}
         <div class="screen" use:scroller={'discord'} transition:slide={{ x: 90 }}>
@@ -509,6 +530,8 @@
     text-align: left;
   }
   .row.wrap { flex-wrap: wrap; row-gap: 8px; }
+  .row input[type="radio"] { accent-color: var(--accent); }
+  .row input[type="radio"]:focus-visible { outline: 2px solid var(--accent); }
   .row.wrap > :global(.seg) { margin-left: auto; }
   .row + .row::before {
     content: "";

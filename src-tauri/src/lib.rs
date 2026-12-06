@@ -97,7 +97,21 @@ fn apply_settings(app: &AppHandle, old: &Settings, new: &Settings) {
     if lang_changed {
         thumbbar::refresh(app);
     }
-    if lang_changed || old.titlebar != new.titlebar {
+    if old.app_icon != new.app_icon {
+        let result = (|| -> tauri::Result<()> {
+            if let Some(win) = app.get_window(window::MAIN) {
+                window::set_app_icon(&win, new.app_icon)?;
+            }
+            if let Some(tray) = app.tray_by_id(tray::TRAY_ID) {
+                tray.set_icon(Some(tray::tray_image(new.app_icon)?))?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            log::warn!("could not apply app icon: {e}");
+        }
+    }
+    if lang_changed || old.titlebar != new.titlebar || old.app_icon != new.app_icon {
         let _ = app.emit_to(window::TITLEBAR, "titlebar-config", &commands::titlebar_config(new));
     }
     if old.adblock != new.adblock {

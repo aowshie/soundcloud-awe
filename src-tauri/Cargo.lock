@@ -3630,10 +3630,11 @@ dependencies = [
 
 [[package]]
 name = "soundcloud-awe"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "adblock",
  "discord-rich-presence",
+ "image",
  "log",
  "reqwest",
  "rustls",

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="200" alt="SoundCloud ℮">
+  <img src="ui/src/assets/icons/3.png" width="200" alt="SoundCloud ℮">
   <h1>SoundCloud ℮</h1>
   <p><b>A lightweight SoundCloud desktop client for Windows, built with Rust and Tauri.</b></p>
 </div>
@@ -70,6 +70,7 @@ For a public update, tag the new version as `v<version>` and publish the draft a
 ## 📖 Usage
 
 - **Settings**: open the settings panel from the title bar. Press `Esc` to close it.
+- **App icon**: choose one of four icons under Appearance → App Icon. The window and tray use your selection. Icon 3 is the default.
 - **Updates**: click the circled down arrow next to Settings to install an available update. You can turn off the startup check or check manually in Settings.
 - **Tray**: left-click to show or hide the window; right-click for Settings, Streamer mode and Quit.
 - **Discord**: Discord must be running. The first and second lines accept `{title}`, `{artist}`, `{album}`, `{genre}`, `{duration}`, `{position}`, `{likes}`, `{plays}`, `{reposts}`, `{comments}` and `{status}`.
@@ -88,10 +89,6 @@ The SoundCloud page runs in an isolated webview that can call exactly one comman
 ## 🤝 Contributing
 
 Issues and pull requests are welcome. Please keep changes small and focused, and check that `cargo clippy` and `cargo test` pass in `src-tauri`.
-
-## Credits
-
-The app icon and the Discord application used for Rich Presence come from [soundcloud-rpc](https://github.com/richardhbtz/soundcloud-rpc) by Richard Habitzreuter (MIT).
 
 ## 📜 License
 

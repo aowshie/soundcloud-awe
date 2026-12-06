@@ -2,11 +2,41 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::settings::Settings;
+use crate::settings::{AppIcon, Settings};
 use crate::state::AppState;
 use crate::track::{PlayState, Track};
 
-const TRAY_ID: &str = "main";
+pub const TRAY_ID: &str = "main";
+
+#[cfg(windows)]
+pub fn tray_image(icon: AppIcon) -> tauri::Result<tauri::image::Image<'static>> {
+    use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::w;
+
+    let dpi = unsafe {
+        FindWindowW(w!("Shell_TrayWnd"), None).ok()
+            .map(|hwnd| GetDpiForWindow(hwnd))
+            .filter(|dpi| *dpi > 0)
+            .unwrap_or_else(|| GetDpiForSystem())
+    };
+    icon.small_windows_image(dpi)
+}
+
+#[cfg(not(windows))]
+pub fn tray_image(icon: AppIcon) -> tauri::Result<tauri::image::Image<'static>> {
+    icon.image()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn tray_icons_are_resampled_with_smooth_edges() {
+    for icon in [AppIcon::One, AppIcon::Two, AppIcon::Three, AppIcon::Four] {
+        let image = tray_image(icon).unwrap();
+        assert!((1..256).contains(&image.width()));
+        assert!(image.rgba().chunks_exact(4).any(|p| (1..255).contains(&p[3])));
+    }
+}
 
 fn build_menu(app: &AppHandle, s: &Settings) -> tauri::Result<Menu<Wry>> {
     let l = s.general.language;
@@ -48,7 +78,8 @@ fn toggle_streamer_mode(app: &AppHandle) {
 
 pub fn init(app: &AppHandle, s: &Settings) -> tauri::Result<()> {
     let menu = build_menu(app, s)?;
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    let builder = TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_image(s.app_icon)?)
         .tooltip("SoundCloud")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -63,9 +94,6 @@ pub fn init(app: &AppHandle, s: &Settings) -> tauri::Result<()> {
                 crate::window::toggle_main(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
     builder.build(app)?;
     Ok(())
 }

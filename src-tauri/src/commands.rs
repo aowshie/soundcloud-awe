@@ -49,13 +49,14 @@ pub struct TitlebarState {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TitlebarConfig {
+    app_icon: crate::settings::AppIcon,
     language: Lang,
     #[serde(flatten)]
     titlebar: crate::settings::Titlebar,
 }
 
 pub fn titlebar_config(s: &Settings) -> TitlebarConfig {
-    TitlebarConfig { language: s.general.language, titlebar: s.titlebar.clone() }
+    TitlebarConfig { app_icon: s.app_icon, language: s.general.language, titlebar: s.titlebar.clone() }
 }
 
 #[tauri::command]

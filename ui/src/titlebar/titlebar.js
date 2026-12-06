@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { tr } from '../lib/i18n.js';
-import logo from '../assets/logo.png';
+import { appIcons } from '../lib/appIcons.js';
 
 const win = getCurrentWindow();
 const $ = (id) => document.getElementById(id);
@@ -144,7 +144,7 @@ function render() {
   label.disabled = !showTrack;
   label.title = showTrack ? tr(config.language, 'openTrack') : '';
   equalizer.hidden = !(showTrack && config.equalizer);
-  const src = (showTrack && track.artwork) || logo;
+  const src = (showTrack && track.artwork) || appIcons[config.appIcon ?? '3'];
   if (src !== artwork) {
     artwork = src;
     icon.src = src;
@@ -160,7 +160,10 @@ function render() {
   syncEqualizer();
 }
 
-icon.onerror = () => { if (icon.getAttribute('src') !== logo) icon.src = logo; };
+icon.onerror = () => {
+  const fallback = appIcons[config.appIcon ?? '3'];
+  if (icon.getAttribute('src') !== fallback) icon.src = fallback;
+};
 
 function setTrack(next) {
   const prev = track;

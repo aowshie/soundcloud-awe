@@ -127,6 +127,50 @@ pub fn set_site_theme(app: &AppHandle, light: bool, mode: Option<SiteTheme>) {
     let _ = app.emit_to(SETTINGS, "site-theme", light);
 }
 
+pub fn set_app_icon(win: &Window, icon: crate::settings::AppIcon) -> tauri::Result<()> {
+    #[cfg(windows)]
+    {
+        let dpi = (win.scale_factor()? * 96.0).round() as u32;
+        win.set_icon(icon.small_windows_image(dpi)?)?;
+        let large = icon.taskbar_image(dpi)?;
+        let window = win.clone();
+        win.run_on_main_thread(move || {
+            if let Ok(hwnd) = window.hwnd() {
+                let hwnd = windows::Win32::Foundation::HWND(hwnd.0 as _);
+                if let Err(e) = set_taskbar_image(hwnd, &large) {
+                    log::warn!("could not update taskbar icon: {e}");
+                }
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    win.set_icon(icon.image()?)
+}
+
+#[cfg(windows)]
+fn set_taskbar_image(hwnd: windows::Win32::Foundation::HWND, image: &tauri::image::Image<'_>) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, HICON, ICON_BIG, SendMessageW, WM_SETICON};
+    use windows::core::Owned;
+
+    // WM_SETICON borrows the handle. Keep the main window's icon alive on its UI thread.
+    thread_local! {
+        static TASKBAR_ICON: std::cell::Cell<Option<Owned<HICON>>> = const { std::cell::Cell::new(None) };
+    }
+    let (width, height) = (image.width(), image.height());
+    let mut bgra = image.rgba().to_vec();
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let mask = vec![0u8; (width.div_ceil(16) * 2 * height) as usize];
+    unsafe {
+        let icon = Owned::new(CreateIcon(None, width as i32, height as i32, 1, 32, mask.as_ptr(), bgra.as_ptr())?);
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+        TASKBAR_ICON.set(Some(icon));
+    }
+    Ok(())
+}
+
 pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::Result<()> {
     if theme_file(app).and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|s| s.trim() == "light") {
         SITE_LIGHT.store(true, Ordering::SeqCst);
@@ -140,6 +184,7 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
         .content_protected(streamer_mode)
         .visible(false)
         .build()?;
+    set_app_icon(&win, app.state::<AppState>().settings.get().app_icon)?;
     crate::thumbbar::attach(&win);
 
     let size = win.inner_size()?.to_logical::<f64>(win.scale_factor()?);
@@ -166,7 +211,14 @@ pub fn create_main(app: &AppHandle, show: bool, streamer_mode: bool) -> tauri::R
 
     let w = win.clone();
     win.on_window_event(move |ev| match ev {
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => layout(&w),
+        WindowEvent::Resized(_) => layout(&w),
+        WindowEvent::ScaleFactorChanged { .. } => {
+            #[cfg(windows)]
+            if let Err(e) = set_app_icon(&w, w.state::<AppState>().settings.get().app_icon) {
+                log::warn!("could not update window icon for new DPI: {e}");
+            }
+            layout(&w);
+        }
         WindowEvent::Focused(true) => focus_later(w.app_handle(), true),
         WindowEvent::CloseRequested { api, .. } => {
             let state = w.app_handle().state::<AppState>();
@@ -454,6 +506,36 @@ pub fn toggle_settings(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn taskbar_icon_has_its_own_native_handle() {
+        use crate::settings::AppIcon;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+
+        unsafe {
+            let hwnd = CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_OVERLAPPEDWINDOW,
+                0, 0, 100, 100, None, None, None, None).unwrap();
+            let small = LoadIconW(None, IDI_APPLICATION).unwrap();
+            SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
+            let get = |kind: u32| SendMessageW(hwnd, WM_GETICON, Some(WPARAM(kind as usize)), None).0;
+            let mut previous = 0;
+            for (variant, dpi) in [(AppIcon::Three, 96), (AppIcon::One, 144)] {
+                let image = variant.taskbar_image(dpi).unwrap();
+                assert!(image.width() > variant.small_windows_image(dpi).unwrap().width());
+                super::set_taskbar_image(hwnd, &image).unwrap();
+                let big = get(ICON_BIG);
+                assert_ne!(big, 0);
+                assert_ne!(big, previous);
+                assert_ne!(big, small.0 as isize);
+                assert_eq!(get(ICON_SMALL), small.0 as isize);
+                previous = big;
+            }
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
+
     #[test]
     fn popup_hosts() {
         assert!(super::host_matches("accounts.google.com", "accounts.google.com"));
