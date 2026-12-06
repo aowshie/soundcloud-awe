@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      verify_release_id:
+        description: 'Verify an existing release draft by ID without rebuilding'
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -50,6 +55,7 @@ jobs:
 
       - uses: tauri-apps/tauri-action@v0
         id: bundle
+        if: ${{ !inputs.verify_release_id }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -65,11 +71,13 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ steps.bundle.outputs.releaseId }}
+          RELEASE_ID: ${{ inputs.verify_release_id || steps.bundle.outputs.releaseId }}
         run: |
           $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $api = "repos/$env:GITHUB_REPOSITORY/releases"
           $release = gh api "$api/$env:RELEASE_ID" | ConvertFrom-Json
+          $tag = "v$($config.version)"
+          if ($release.tag_name -cne $tag) { throw "Expected the release for $tag." }
           $manifestAsset = $release.assets | Where-Object name -eq 'latest.json'
           if (!$manifestAsset) { throw 'The release is missing latest.json.' }
           $manifest = gh api -H 'Accept: application/octet-stream' "$api/assets/$($manifestAsset.id)" | ConvertFrom-Json
@@ -79,12 +87,17 @@ jobs:
           $publicKeyBytes = [Convert]::FromBase64String($publicKey[1])
           $keyId = [Convert]::ToHexString($publicKeyBytes, 2, 8)
           $signedVersion = "version:$($config.version)"
+          # GitHub uses an untagged URL for draft assets. The updater uses the published tag URL.
+          $downloadPrefix = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$tag"
+          $installerUrls = $release.assets |
+            Where-Object { $_.state -eq 'uploaded' -and $_.name -like '*-setup.exe' } |
+            ForEach-Object { "$downloadPrefix/$([Uri]::EscapeDataString($_.name))" }
           $targets = 'windows-x86_64', 'windows-x86_64-nsis' | Where-Object { $manifest.platforms.$_ }
           if (!$targets) { throw 'The manifest is missing a Windows x64 update.' }
           foreach ($name in $targets) {
             $platform = $manifest.platforms.$name
             if (!$platform.url -or !$platform.signature) { throw "The manifest is missing $name." }
-            if ($platform.url -notlike '*-setup.exe' -or $platform.url -cnotin $release.assets.browser_download_url) {
+            if ($platform.url -cnotin $installerUrls) {
               throw "The manifest points to a missing NSIS installer for $name."
             }
             $signature = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($platform.signature)) -split '\r?\n'
