@@ -76,6 +76,7 @@ impl Widget {
             scale: 1.,
             dark: true,
             hidden: true,
+            lean: true,
             unavailable: "WebView2 is unavailable",
         };
         let (control, events) = web::open(spec);

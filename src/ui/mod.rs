@@ -1593,6 +1593,7 @@ impl Root {
             return;
         }
         window.blur(cx);
+        self.search_input.update(cx, |input, cx| input.clear(cx));
         self.search_view = Some(SearchView {
             query: query.clone(),
             scope: Scope::All,

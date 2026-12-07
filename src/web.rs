@@ -29,7 +29,7 @@ const POLL_TIMER: usize = 1;
 const POLL_MS: u32 = 300;
 const MESSAGE_MAX: usize = 8192;
 const WM_EVAL: u32 = WM_APP + 1;
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess --autoplay-policy=no-user-gesture-required --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-site-isolation-trials --renderer-process-limit=1 --disable-background-networking --disable-extensions --js-flags=--lite-mode --enable-low-end-device-mode";
+const LEAN_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess --autoplay-policy=no-user-gesture-required --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-site-isolation-trials --renderer-process-limit=1 --disable-background-networking --disable-extensions --js-flags=--lite-mode --enable-low-end-device-mode";
 
 pub enum Content {
     Page {
@@ -55,6 +55,7 @@ pub struct Spec {
     pub scale: f32,
     pub dark: bool,
     pub hidden: bool,
+    pub lean: bool,
     pub unavailable: &'static str,
 }
 
@@ -155,12 +156,12 @@ pub fn available() -> bool {
     })
 }
 
-pub fn data_dir() -> PathBuf {
+fn data_dir(lean: bool) -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("SoundCloud GPUI")
-        .join("WebView2")
+        .join(if lean { "WebView2Player" } else { "WebView2" })
 }
 
 pub fn open(spec: Spec) -> (Control, Receiver<Event>) {
@@ -282,13 +283,17 @@ fn client(hwnd: HWND) -> Rect {
 }
 
 fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
-    let mut context = WebContext::new(Some(data_dir()));
+    let mut context = WebContext::new(Some(data_dir(spec.lean)));
     let parent = Parent(hwnd.0 as isize);
     let raw = hwnd.0 as isize;
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_incognito(true)
-        .with_additional_browser_args(BROWSER_ARGS)
         .with_bounds(client(hwnd));
+    let builder = if spec.lean {
+        builder.with_additional_browser_args(LEAN_ARGS)
+    } else {
+        builder
+    };
     let (webview, cookie) = match spec.content {
         Content::Page {
             url,
@@ -368,7 +373,7 @@ fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
         return;
     };
     let _ = webview.set_bounds(client(hwnd));
-    if spec.hidden {
+    if spec.lean {
         lower_memory(&webview);
     }
     let polling = cookie.is_some();
@@ -519,6 +524,7 @@ mod tests {
             scale: 1.,
             dark: true,
             hidden: false,
+            lean: false,
             unavailable: "unavailable",
         }
     }

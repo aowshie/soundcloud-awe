@@ -26,6 +26,7 @@ pub fn spec(
         scale,
         dark: !theme::is_light(),
         hidden: false,
+        lean: false,
         unavailable: crate::i18n::tr("WebView2 is not available on this PC."),
     }
 }
