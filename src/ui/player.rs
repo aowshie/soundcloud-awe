@@ -226,11 +226,23 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         .flex()
         .items_center()
         .gap(px(12.))
-        .child(artwork(
-            root.image(item.artwork.as_ref(), ART),
-            ART,
-            ART_RADIUS,
-        ))
+        .child(
+            root.fades
+                .pressable(div().id("player-art"), "player-art")
+                .flex_none()
+                .opacity(root.fades.dim("player-art"))
+                .when_some(item.track_id, |el, id| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open(Page::Track(id), cx)
+                        }))
+                })
+                .child(artwork(
+                    root.image(item.artwork.as_ref(), ART),
+                    ART,
+                    ART_RADIUS,
+                )),
+        )
         .child(info)
         .child(
             control(

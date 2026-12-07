@@ -28,6 +28,20 @@ pub struct Action {
     pub url: String,
     pub body: Option<String>,
     pub token: String,
+    pub graph: bool,
+    pub form: bool,
+}
+
+fn form_encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 #[derive(Debug)]
@@ -551,9 +565,21 @@ impl Session {
             return HashMap::new();
         }
         let query = "query UserInteractions($parentUrn: String!, $interactionTypeUrn: String!, $targetUrns: [String!]!) { user: userInteractions(parentUrn: $parentUrn, interactionTypeUrn: $interactionTypeUrn, targetUrns: $targetUrns) { interactionCounts { count interactionTypeValueUrn } targetUrn userInteraction } }";
+        let mut likes = HashMap::new();
+        for chunk in comments.chunks(100).take(4) {
+            likes.extend(self.comment_like_chunk(track_id, chunk, query));
+        }
+        likes
+    }
+
+    fn comment_like_chunk(
+        &self,
+        track_id: u64,
+        comments: &[u64],
+        query: &str,
+    ) -> HashMap<u64, (u64, bool)> {
         let urns: Vec<String> = comments
             .iter()
-            .take(100)
             .map(|id| format!("soundcloud:comments:{id}"))
             .collect();
         let body = serde_json::json!({
@@ -590,12 +616,12 @@ impl Session {
         likes
     }
 
-    pub fn set_comment_like(
+    pub fn comment_like_action(
         &self,
         track_id: u64,
         comment_id: u64,
         liked: bool,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Action, ApiError> {
         let (name, query) = if liked {
             (
                 "UpsertInteraction",
@@ -617,7 +643,14 @@ impl Session {
                 "targetUrn": format!("soundcloud:comments:{comment_id}"),
             }}
         });
-        self.graphql(&body).map(|_| ())
+        Ok(Action {
+            method: "POST",
+            url: GRAPH.to_owned(),
+            body: Some(body.to_string()),
+            token: self.token.clone().ok_or(ApiError::Unauthorized)?,
+            graph: true,
+            form: false,
+        })
     }
 
     fn protected<B>(
@@ -989,14 +1022,14 @@ impl Session {
         body: &str,
         timestamp_ms: u64,
     ) -> Result<Action, ApiError> {
-        let payload = serde_json::json!({
-            "comment": { "body": body, "timestamp": timestamp_ms }
-        });
-        self.action(
+        let payload = format!("body={}&timestamp={timestamp_ms}", form_encode(body));
+        let mut action = self.action(
             "POST",
             &format!("/tracks/{track_id}/comments"),
-            Some(payload.to_string()),
-        )
+            Some(payload),
+        )?;
+        action.form = true;
+        Ok(action)
     }
 
     fn action(
@@ -1012,6 +1045,8 @@ impl Session {
             url: format!("{API}{path}?client_id={client_id}&app_locale=en"),
             body,
             token,
+            graph: false,
+            form: false,
         })
     }
 

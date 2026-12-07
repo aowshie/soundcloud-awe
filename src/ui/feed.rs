@@ -87,12 +87,20 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     )),
             )
         })
-        .children(
-            tracks
-                .iter()
-                .enumerate()
-                .map(|(index, track)| card(List::Feed, index, track, root, cx)),
-        );
+        .when(!tracks.is_empty(), |el| {
+            el.child(super::lazy::list(
+                &root.lazy,
+                "feed",
+                &root.feed_scroll.handle,
+                tracks
+                    .iter()
+                    .map(|item| SharedString::from(item.id.clone()))
+                    .collect(),
+                220.,
+                8.,
+                |index| card(List::Feed, index, &tracks[index], root, cx),
+            ))
+        });
     let width = super::side::WIDTH + SIDE_GAP;
     page().track_scroll(&root.feed_scroll.handle).child(
         div()
@@ -266,7 +274,7 @@ pub fn card(
     if let Some(track_id) = track.track_id {
         body = body
             .child(wave(&id, list, index, root, track, cx))
-            .child(comment_field(track_id, FIELD, false, root, cx));
+            .child(comment_field(track_id, FIELD, false, None, root, cx));
     }
     if let Some((key, set)) = &set {
         let shown = set_index.unwrap_or(0);
@@ -348,7 +356,6 @@ pub fn link_text(
 ) -> impl IntoElement {
     let key = SharedString::from(id);
     let hover = root.fades.value(&key);
-    let linked = target.is_some();
     div().flex().min_w_0().child(
         root.fades
             .pressable(div().id(key.clone()), &key)
@@ -359,7 +366,6 @@ pub fn link_text(
             .line_height(px(line))
             .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
             .text_color(theme::mix(color, theme::fg(), hover * 0.6))
-            .when(linked && hover > 0.5, |el| el.underline())
             .when_some(target, |el, page| {
                 el.cursor_pointer()
                     .on_hover(root.fades.hover(key))
@@ -580,12 +586,16 @@ pub fn comment_field(
     track: u64,
     height: f32,
     avatar: bool,
+    reply: Option<u64>,
     root: &Root,
     cx: &mut Context<Root>,
 ) -> impl IntoElement {
     let comment = &root.comment;
-    let active = comment.track == Some(track);
-    let key = SharedString::from(format!("comment-{track}"));
+    let active = comment.track == Some(track) && comment.reply == reply;
+    let key = SharedString::from(match reply {
+        Some(reply) => format!("comment-{track}-reply-{reply}"),
+        None => format!("comment-{track}"),
+    });
     let hover = root.fades.value(&key);
     div()
         .id(key.clone())
@@ -702,15 +712,41 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .children(stat(
-                    if liked {
-                        "icons/heart_fill.svg"
+                .when_some(track.track_id, |el, id| {
+                    let key = SharedString::from(format!("like-{}", track.id));
+                    let hover = root.fades.value(&key);
+                    let color = if liked {
+                        theme::fg()
                     } else {
-                        "icons/heart.svg"
-                    },
-                    likes,
-                    if liked { theme::fg() } else { theme::fg_3() },
-                ))
+                        theme::mix(theme::fg_3(), theme::fg(), hover)
+                    };
+                    el.child(
+                        root.fades
+                            .pressable(div().id(key.clone()), &key)
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .opacity(root.fades.dim(&key))
+                            .text_color(color)
+                            .on_hover(root.fades.hover(key))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_like_for(id, window, cx)
+                            }))
+                            .child(
+                                svg()
+                                    .path(if liked {
+                                        "icons/heart_fill.svg"
+                                    } else {
+                                        "icons/heart.svg"
+                                    })
+                                    .size(px(12.))
+                                    .text_color(color),
+                            )
+                            .children(likes.map(compact)),
+                    )
+                })
                 .children(copy),
         )
         .child(

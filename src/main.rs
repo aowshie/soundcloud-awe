@@ -8,6 +8,7 @@ mod http;
 mod i18n;
 mod native;
 mod settings;
+mod taskbar;
 mod theme;
 mod thumb;
 mod token;

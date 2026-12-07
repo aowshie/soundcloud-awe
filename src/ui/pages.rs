@@ -257,7 +257,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex_col()
                 .relative()
                 .child(feed::wave("detail", List::Detail, 0, root, item, cx))
-                .children(view.and_then(|view| wave_marks(item, &view.timed, root))),
+                .children(view.and_then(|view| wave_marks(item, view, root, cx))),
         )
         .when(total > 0, |el| {
             el.child(
@@ -355,7 +355,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(feed::comment_field(track_id, FIELD, true, root, cx)),
+                .child(feed::comment_field(track_id, FIELD, true, None, root, cx)),
         )
         .children(copy);
     let meta = div()
@@ -369,11 +369,11 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .children(stat(detail.reposts, crate::i18n::tr("reposts")));
     let hero = div()
         .relative()
-        .overflow_hidden()
+        .flex_none()
         .flex()
         .gap(px(24.))
         .p(px(24.))
-        .rounded(px(20.))
+        .rounded(px(HERO_RADIUS))
         .bg(theme::glass())
         .children(ambient(item.artwork.as_ref(), root))
         .child(
@@ -524,124 +524,266 @@ fn heading_text(text: String) -> impl IntoElement {
 }
 
 const MARK: f32 = 16.;
-const MARK_BUBBLE: f32 = 260.;
+const MARK_GROW: f32 = 0.6;
+const MARK_BUBBLE: f32 = 300.;
+const MARK_SLOT: f32 = 0.012;
+const MARK_MAX: usize = 90;
+const LIVE_WINDOW: u64 = 4000;
+const LIVE_HOLD: std::time::Duration = std::time::Duration::from_millis(2600);
+
+fn wave_picks(timed: &[crate::api::CommentEntry], duration: u64) -> Vec<usize> {
+    let mut last = -1.;
+    let mut picked = Vec::new();
+    for (index, comment) in timed.iter().enumerate() {
+        let ratio = (comment.at_ms as f32 / duration as f32).clamp(0., 1.);
+        if ratio - last < MARK_SLOT {
+            continue;
+        }
+        last = ratio;
+        picked.push(index);
+        if picked.len() >= MARK_MAX {
+            break;
+        }
+    }
+    picked
+}
+
+fn wave_live(
+    timed: &[crate::api::CommentEntry],
+    picks: &[usize],
+    position: u64,
+    root: &Root,
+) -> Option<u64> {
+    let candidate = picks
+        .iter()
+        .rev()
+        .map(|&index| &timed[index])
+        .find(|comment| comment.at_ms <= position && position - comment.at_ms < LIVE_WINDOW)
+        .map(|comment| comment.id);
+    let now = std::time::Instant::now();
+    let held = root.wave_live.get();
+    let next = match held {
+        Some((id, _)) if Some(id) == candidate => held,
+        Some((id, since)) => {
+            let valid = timed
+                .iter()
+                .find(|comment| comment.id == id)
+                .is_some_and(|comment| {
+                    comment.at_ms <= position + 500
+                        && position < comment.at_ms + LIVE_WINDOW + LIVE_HOLD.as_millis() as u64
+                });
+            if valid && now.duration_since(since) < LIVE_HOLD {
+                held
+            } else {
+                candidate.map(|id| (id, now))
+            }
+        }
+        None => candidate.map(|id| (id, now)),
+    };
+    root.wave_live.set(next);
+    next.map(|(id, _)| id)
+}
 
 fn wave_marks(
     item: &Item,
-    timed: &[crate::api::CommentEntry],
+    view: &super::TrackView,
     root: &Root,
+    cx: &mut Context<Root>,
 ) -> Option<gpui::AnyElement> {
+    let timed = &view.timed;
     let duration = item.duration_ms;
     if duration == 0 || timed.is_empty() {
         return None;
     }
+    let picks = wave_picks(timed, duration);
     let current = item.track_id.is_some() && root.current_track() == item.track_id;
-    let position = root.status.position_ms;
-    let live = current
-        .then(|| {
-            timed
-                .iter()
-                .rposition(|comment| comment.at_ms <= position && position - comment.at_ms < 3000)
-        })
-        .flatten();
-    let mut last = -1.;
+    let writing = item.track_id.is_some() && root.comment.track == item.track_id;
+    let target = if writing { 0. } else { 1. };
+    root.fades.glide(
+        "wave-marks",
+        target,
+        std::time::Duration::from_millis(240),
+        target,
+    );
+    let visible = root.fades.value_or("wave-marks", target);
+    if visible < 0.01 {
+        return None;
+    }
+    let live = if current && root.status.playing && !writing {
+        wave_live(timed, &picks, root.status.position_ms, root)
+    } else {
+        None
+    };
     let mut marks = Vec::new();
-    for (index, comment) in timed.iter().enumerate() {
+    let mut bubbles = Vec::new();
+    for index in picks {
+        let comment = &timed[index];
         let ratio = (comment.at_ms as f32 / duration as f32).clamp(0., 1.);
-        if ratio - last < 0.012 && live != Some(index) {
-            continue;
-        }
-        last = ratio;
-        let key = SharedString::from(format!("wave-mark-{index}"));
+        let key = SharedString::from(format!("wave-mark-{}", comment.id));
+        let live_key = format!("wave-live-{}", comment.id);
         root.fades.glide(
-            format!("wave-live-{index}"),
-            if live == Some(index) { 1. } else { 0. },
-            std::time::Duration::from_millis(260),
+            live_key.clone(),
+            if live == Some(comment.id) { 1. } else { 0. },
+            std::time::Duration::from_millis(320),
             0.,
         );
-        let shown = root
-            .fades
-            .value(&key)
-            .max(root.fades.value_or(&format!("wave-live-{index}"), 0.));
+        let lit = root.fades.value_or(&live_key, 0.);
+        let hover = root.fades.value(&key);
+        let shown = if writing { lit } else { hover.max(lit) };
+        let size = MARK * (1. + MARK_GROW * shown);
         let end = ratio > 0.7;
         marks.push(
             div()
                 .id(key.clone())
                 .absolute()
-                .bottom(px(-MARK / 2.))
+                .bottom(px(-size / 2.))
                 .left(gpui::relative(ratio))
-                .ml(px(-MARK / 2.))
-                .size(px(MARK))
+                .ml(px(-size / 2.))
+                .size(px(size))
                 .rounded_full()
                 .bg(theme::card())
-                .border_1()
-                .border_color(theme::mix(theme::bg(), theme::fg(), shown))
-                .on_hover(root.fades.hover(key))
+                .on_hover(root.fades.hover(key.clone()))
                 .child(artwork(
-                    root.image(comment.avatar.as_ref(), MARK),
-                    MARK - 2.,
-                    (MARK - 2.) / 2.,
+                    root.image(comment.avatar.as_ref(), MARK * (1. + MARK_GROW)),
+                    size,
+                    size / 2.,
                 ))
-                .when(shown > 0.01, |el| {
-                    el.child(
-                        gpui::deferred(
-                            div()
-                                .absolute()
-                                .bottom(px(MARK + 6. + 4. * shown))
-                                .when(!end, |el| el.left(px(-4.)))
-                                .when(end, |el| el.right(px(-4.)))
-                                .w(px(MARK_BUBBLE))
-                                .flex()
-                                .when(end, |el| el.justify_end())
-                                .opacity(shown)
-                                .child(
-                                    div()
-                                        .max_w(px(MARK_BUBBLE))
-                                        .px(px(10.))
-                                        .py(px(6.))
-                                        .rounded(px(10.))
-                                        .bg(theme::card())
-                                        .border_1()
-                                        .border_color(theme::stroke())
-                                        .shadow(vec![gpui::BoxShadow {
-                                            color: gpui::hsla(0., 0., 0., 0.3),
-                                            offset: gpui::point(px(0.), px(4.)),
-                                            blur_radius: px(12.),
-                                            spread_radius: px(0.),
-                                            inset: false,
-                                        }])
-                                        .text_size(px(13.))
-                                        .line_height(px(18.))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(comment.user.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(theme::fg_2())
-                                                .line_clamp(2)
-                                                .child(comment.body.clone()),
-                                        ),
-                                ),
-                        )
-                        .with_priority(3),
-                    )
-                })
                 .into_any_element(),
         );
-        if marks.len() >= 90 {
-            break;
+        if shown > 0.01 {
+            bubbles.push(wave_bubble(comment, view, ratio, end, shown, key, root, cx));
         }
     }
     Some(
         div()
             .absolute()
             .inset_0()
+            .opacity(visible)
             .children(marks)
+            .children(bubbles)
             .into_any_element(),
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wave_bubble(
+    comment: &crate::api::CommentEntry,
+    view: &super::TrackView,
+    ratio: f32,
+    end: bool,
+    shown: f32,
+    key: SharedString,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> gpui::AnyElement {
+    let (count, liked) = view
+        .comment_likes
+        .get(&comment.id)
+        .copied()
+        .unwrap_or((0, false));
+    let comment_id = comment.id;
+    let like_key = SharedString::from(format!("wave-like-{comment_id}"));
+    let like_hover = root.fades.value(&like_key);
+    let like = root
+        .fades
+        .pressable(div().id(like_key.clone()), &like_key)
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(2.))
+        .cursor_pointer()
+        .on_hover(root.fades.hover(like_key.clone()))
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.toggle_comment_like(comment_id, window, cx)
+        }))
+        .child(
+            svg()
+                .path(if liked {
+                    "icons/heart_fill.svg"
+                } else {
+                    "icons/heart.svg"
+                })
+                .size(px(16.))
+                .text_color(if liked {
+                    theme::accent()
+                } else {
+                    theme::mix(theme::fg_3(), theme::fg(), like_hover)
+                }),
+        )
+        .when(count > 0, |el| {
+            el.child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(14.))
+                    .text_color(theme::fg_3())
+                    .child(compact(count)),
+            )
+        });
+    let card = div()
+        .id(SharedString::from(format!("wave-bubble-{comment_id}")))
+        .occlude()
+        .on_hover(root.fades.hover(key))
+        .w(px(MARK_BUBBLE))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .relative()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(theme::stroke())
+        .child(super::glass_fade(12., 0., shown))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .size(px(28.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(theme::glass())
+                .child(artwork(root.image(comment.avatar.as_ref(), 28.), 28., 14.)),
+        )
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(comment.user.clone()),
+                )
+                .child(
+                    div()
+                        .text_color(theme::fg_2())
+                        .line_clamp(3)
+                        .child(comment.body.clone()),
+                ),
+        )
+        .child(like);
+    gpui::deferred(
+        div()
+            .absolute()
+            .top(gpui::relative(1.))
+            .mt(px(MARK * (1. + MARK_GROW) / 2. + 6. - 4. * (1. - shown)))
+            .left(gpui::relative(ratio))
+            .when(!end, |el| el.ml(px(-14.)))
+            .when(end, |el| el.ml(px(14. - MARK_BUBBLE)))
+            .w(px(MARK_BUBBLE))
+            .opacity(shown)
+            .child(card),
+    )
+    .with_priority(3)
+    .into_any_element()
 }
 
 fn likers_line(
@@ -857,7 +999,7 @@ fn comment_row(
         ))
         .on_hover(root.fades.hover(reply_key))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            this.reply_comment(track, permalink.clone(), at, window, cx)
+            this.reply_comment(track, comment_id, permalink.clone(), at, window, cx)
         }))
         .child(crate::i18n::tr("Reply"));
     let at_key = SharedString::from(format!("comment-at-{index}"));
@@ -945,7 +1087,20 @@ fn comment_row(
                 )
                 .when(!comment.permalink.is_empty(), |el| {
                     el.child(div().flex().pt(px(2.)).child(reply))
-                }),
+                })
+                .when(
+                    root.comment.track == Some(track) && root.comment.reply == Some(comment_id),
+                    |el| {
+                        el.child(div().pt(px(8.)).child(feed::comment_field(
+                            track,
+                            36.,
+                            true,
+                            Some(comment_id),
+                            root,
+                            cx,
+                        )))
+                    },
+                ),
         )
         .child(like)
 }
@@ -1111,17 +1266,18 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .child(crate::i18n::tr("Nothing here yet."))
             .into_any_element()
     } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .children(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| feed::card(List::Profile, index, item, root, cx)),
-            )
-            .into_any_element()
+        super::lazy::list(
+            &root.lazy,
+            "profile",
+            &root.detail_scroll.handle,
+            items
+                .iter()
+                .map(|item| SharedString::from(item.id.clone()))
+                .collect(),
+            220.,
+            8.,
+            |index| feed::card(List::Profile, index, &items[index], root, cx),
+        )
     };
     let mut main = div()
         .flex_1()
@@ -1900,12 +2056,27 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_link(0, link.clone(), cx)),
             )
         }));
-    let list = div().flex().flex_col().gap(px(2.)).children(
+    let list = super::lazy::list(
+        &root.lazy,
+        "playlist",
+        &root.detail_scroll.handle,
         detail
             .tracks
             .iter()
-            .enumerate()
-            .map(|(index, track)| set_row("playlist", List::Playlist, index, track, root, cx)),
+            .map(|item| SharedString::from(item.id.clone()))
+            .collect(),
+        48.,
+        2.,
+        |index| {
+            set_row(
+                "playlist",
+                List::Playlist,
+                index,
+                &detail.tracks[index],
+                root,
+                cx,
+            )
+        },
     );
     let main = div()
         .flex_1()
@@ -2051,14 +2222,18 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     .child(crate::i18n::tr("Nothing here yet.")),
             );
         }
-        return body.child(
-            div().flex().flex_col().gap(px(8.)).children(
-                view.items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| feed::card(List::People, index, item, root, cx)),
-            ),
-        );
+        return body.child(super::lazy::list(
+            &root.lazy,
+            "people-likes",
+            &root.detail_scroll.handle,
+            view.items
+                .iter()
+                .map(|item| SharedString::from(item.id.clone()))
+                .collect(),
+            220.,
+            8.,
+            |index| feed::card(List::People, index, &view.items[index], root, cx),
+        ));
     }
     if view.people.is_empty() {
         return body.child(
@@ -2086,14 +2261,18 @@ pub fn history(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .child(crate::i18n::tr("Nothing here yet.")),
         );
     }
-    body.child(
-        div().flex().flex_col().gap(px(8.)).children(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| feed::card(List::History, index, item, root, cx)),
-        ),
-    )
+    body.child(super::lazy::list(
+        &root.lazy,
+        "history",
+        &root.detail_scroll.handle,
+        items
+            .iter()
+            .map(|item| SharedString::from(item.id.clone()))
+            .collect(),
+        220.,
+        8.,
+        |index| feed::card(List::History, index, &items[index], root, cx),
+    ))
 }
 
 const MOSAIC: f32 = HERO / 2.;
@@ -2270,24 +2449,25 @@ pub fn likes(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             )
             .into_any_element()
     };
-    let rows: Vec<gpui::AnyElement> = shown
-        .iter()
-        .enumerate()
-        .map(|(index, item)| set_row("liked", List::Liked, index, item, root, cx))
-        .collect();
-    let list = if rows.is_empty() {
+    let list = if shown.is_empty() {
         div()
             .py(px(24.))
             .text_color(theme::fg_3())
             .child(crate::i18n::tr("Nothing found."))
             .into_any_element()
     } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .children(rows)
-            .into_any_element()
+        super::lazy::list(
+            &root.lazy,
+            "liked",
+            &root.detail_scroll.handle,
+            shown
+                .iter()
+                .map(|item| SharedString::from(item.id.clone()))
+                .collect(),
+            48.,
+            2.,
+            |index| set_row("liked", List::Liked, index, shown[index], root, cx),
+        )
     };
     body.child(hero_card(left, art, None))
         .child(list)

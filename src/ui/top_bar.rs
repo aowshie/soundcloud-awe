@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::fade::Fades;
-use super::{Page, Root, glass, switch};
+use super::{Page, People, Root, glass, switch};
 use crate::theme;
 
 const HEIGHT: f32 = 56.;
@@ -22,7 +22,13 @@ pub fn render(
 ) -> impl IntoElement {
     let fades = &root.fades;
     let page = root.page;
-    let back = !root.history.is_empty() && !matches!(page, Page::Home | Page::Feed | Page::Likes);
+    let own_likes = root
+        .library
+        .user_id
+        .is_some_and(|id| page == Page::People(People::Likes, id));
+    let back = !root.history.is_empty()
+        && !own_likes
+        && !matches!(page, Page::Home | Page::Feed | Page::Likes);
     let left = root.settings.titlebar.buttons_side == crate::settings::Side::Left;
     let room = if left { 12. } else { 96. };
     let account = account(account_state, room, fades, root.bell_hovered.clone(), cx);
@@ -92,10 +98,12 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
         choices.push(switch::Choice {
             label: crate::i18n::tr("Likes").into(),
             icon: Some("icons/heart.svg"),
-            active: page == Page::Likes,
-            on_click: Box::new(
-                cx.listener(|this, _: &ClickEvent, _, cx| this.open(Page::Likes, cx)),
-            ),
+            active: page == Page::Likes
+                || root
+                    .library
+                    .user_id
+                    .is_some_and(|id| page == Page::People(People::Likes, id)),
+            on_click: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.open_likes(cx))),
         });
     }
     let back = back.then(|| back_button(fades, cx));

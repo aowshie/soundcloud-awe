@@ -263,7 +263,7 @@ pub fn popup(root: &Root, cx: &mut Context<Root>) -> Option<gpui::AnyElement> {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(glass(16., 0.))
+                    .child(super::glass_fade(16., 0., shown))
                     .child(
                         div()
                             .text_size(px(20.))

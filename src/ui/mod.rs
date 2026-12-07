@@ -6,6 +6,7 @@ mod feed;
 mod field;
 mod home;
 mod input;
+mod lazy;
 mod notices;
 mod pages;
 mod player;
@@ -247,6 +248,7 @@ pub struct Root {
     start_ratio: Option<f32>,
     wave_scrub: Option<WaveScrub>,
     wave_hover: Option<(String, f32)>,
+    wave_live: Cell<Option<(u64, Instant)>>,
     audio: Audio,
     now: Option<NowPlaying>,
     status: Status,
@@ -258,6 +260,7 @@ pub struct Root {
     fades: fade::Fades,
     home_scroll: scroll::Smooth,
     shelf_scrolls: std::cell::RefCell<HashMap<String, gpui::ScrollHandle>>,
+    lazy: lazy::Store,
     feed_scroll: scroll::Smooth,
     detail_scroll: scroll::Smooth,
     settings_scroll: scroll::Smooth,
@@ -278,6 +281,8 @@ pub struct Root {
     icon_images: Vec<Arc<gpui::Image>>,
     hwnd: Option<isize>,
     tray: Option<crate::tray::Tray>,
+    taskbar: Option<crate::taskbar::Taskbar>,
+    focus: gpui::FocusHandle,
     discord: crate::discord::Discord,
     notifications: Vec<api::Notification>,
     notices_loading: bool,
@@ -323,10 +328,18 @@ pub struct Comment {
     track: Option<u64>,
     sending: bool,
     reply_at: Option<u64>,
+    reply: Option<u64>,
 }
+
+gpui::actions!(player, [TogglePlay]);
 
 pub fn bind_keys(cx: &mut gpui::App) {
     input::bind(cx);
+    cx.bind_keys([gpui::KeyBinding::new(
+        "space",
+        TogglePlay,
+        Some("Player && !TextInput"),
+    )]);
 }
 
 pub struct NowPlaying {
@@ -365,11 +378,13 @@ impl Root {
                 track: None,
                 sending: false,
                 reply_at: None,
+                reply: None,
             },
             copied: None,
             start_ratio: None,
             wave_scrub: None,
             wave_hover: None,
+            wave_live: Cell::new(None),
             prefetched: HashMap::new(),
             audio: Audio::new(),
             now: None,
@@ -382,6 +397,7 @@ impl Root {
             fades: fade::Fades::default(),
             home_scroll: scroll::Smooth::default(),
             shelf_scrolls: std::cell::RefCell::new(HashMap::new()),
+            lazy: Default::default(),
             feed_scroll: scroll::Smooth::default(),
             detail_scroll: scroll::Smooth::default(),
             settings_scroll: scroll::Smooth::default(),
@@ -412,6 +428,7 @@ impl Root {
                 .collect(),
             hwnd: crate::native::hwnd(window),
             tray: None,
+            taskbar: crate::native::hwnd(window).and_then(crate::taskbar::Taskbar::new),
             discord: crate::discord::Discord::new(),
             notifications: Vec::new(),
             notices_loading: false,
@@ -437,7 +454,9 @@ impl Root {
             likes_query: String::new(),
             placeholders: None,
             field_hovered: Rc::new(Cell::new(false)),
+            focus: cx.focus_handle(),
         };
+        window.focus(&root.focus, cx);
         root.volume = volume::Volume::new(root.settings.volume);
         root.restore_volume();
         root.load(cx);
@@ -576,7 +595,14 @@ impl Root {
                         let likers = scope.spawn(|| session.likers(id, 50));
                         let timed = scope.spawn(|| session.timed_comments(id));
                         let comments = session.comments(id, api::CommentSort::Newest);
-                        let ids: Vec<u64> = comments.iter().map(|comment| comment.id).collect();
+                        let timed = joined(timed);
+                        let ids: Vec<u64> = comments
+                            .iter()
+                            .chain(&timed)
+                            .map(|comment| comment.id)
+                            .collect::<HashSet<u64>>()
+                            .into_iter()
+                            .collect();
                         let comment_likes = session.comment_likes(id, &ids);
                         (
                             joined(detail),
@@ -584,7 +610,7 @@ impl Root {
                             joined(related),
                             joined(likers),
                             comment_likes,
-                            joined(timed),
+                            timed,
                         )
                     })
                 })
@@ -599,7 +625,12 @@ impl Root {
                     images.extend(item.artwork.clone());
                     waves.extend(item.waveform.clone());
                 }
-                images.extend(comments.iter().filter_map(|comment| comment.avatar.clone()));
+                images.extend(
+                    comments
+                        .iter()
+                        .chain(&timed)
+                        .filter_map(|comment| comment.avatar.clone()),
+                );
                 let hero = detail
                     .as_ref()
                     .and_then(|detail| detail.item.artwork.clone());
@@ -668,7 +699,7 @@ impl Root {
                     .filter_map(|comment| comment.avatar.clone())
                     .collect();
                 view.comments = comments;
-                view.comment_likes = likes;
+                view.comment_likes.extend(likes);
                 this.request_images(images, cx);
                 cx.notify();
             })
@@ -678,6 +709,7 @@ impl Root {
     }
 
     fn toggle_comment_like(&mut self, comment: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = window.bounds();
         if self.library.user_id.is_none() {
             self.sign_in(window, cx);
             return;
@@ -697,40 +729,37 @@ impl Root {
             liked,
         );
         cx.notify();
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { session.set_comment_like(track, comment, liked) })
-                .await;
-            if result.is_err() {
-                this.update(cx, |this, cx| {
-                    if let Some(entry) = this
-                        .track_view
-                        .as_mut()
-                        .filter(|view| view.id == track)
-                        .and_then(|view| view.comment_likes.get_mut(&comment))
-                    {
-                        *entry = (
-                            if liked {
-                                entry.0.saturating_sub(1)
-                            } else {
-                                entry.0 + 1
-                            },
-                            !liked,
-                        );
-                        cx.notify();
-                    }
-                })
-                .ok();
-            }
-        })
-        .detach();
+        self.perform(
+            move |session| session.comment_like_action(track, comment, liked),
+            parent,
+            cx,
+            move |this, done, _| {
+                if done {
+                    return;
+                }
+                if let Some(entry) = this
+                    .track_view
+                    .as_mut()
+                    .filter(|view| view.id == track)
+                    .and_then(|view| view.comment_likes.get_mut(&comment))
+                {
+                    *entry = (
+                        if liked {
+                            entry.0.saturating_sub(1)
+                        } else {
+                            entry.0 + 1
+                        },
+                        !liked,
+                    );
+                }
+            },
+        );
     }
 
     fn reply_comment(
         &mut self,
         track: u64,
+        comment: u64,
         permalink: String,
         at: u64,
         window: &mut Window,
@@ -740,6 +769,7 @@ impl Root {
         if self.comment.track != Some(track) {
             return;
         }
+        self.comment.reply = Some(comment);
         self.comment.reply_at = Some(at);
         let text = format!("@{permalink} ");
         self.comment
@@ -807,6 +837,13 @@ impl Root {
         .detach();
     }
 
+    fn open_likes(&mut self, cx: &mut Context<Self>) {
+        match self.library.user_id {
+            Some(id) => self.open(Page::People(People::Likes, id), cx),
+            None => self.open(Page::Likes, cx),
+        }
+    }
+
     fn load_people(&mut self, kind: People, id: u64, cx: &mut Context<Self>) {
         self.people_view = Some(PeopleView {
             kind,
@@ -834,7 +871,7 @@ impl Root {
                                 .unwrap_or_default(),
                         });
                         let (people, items) = match kind {
-                            People::Likes => (Vec::new(), session.all_likes(id, 400)),
+                            People::Likes => (Vec::new(), session.all_likes(id, 2000)),
                             People::Following => (session.followings(id, 60), Vec::new()),
                             People::Followers => (session.followers(id, 60), Vec::new()),
                             People::Likers => (session.likers(id, 60), Vec::new()),
@@ -1842,6 +1879,7 @@ impl Root {
                 cx.background_executor().timer(STATUS_POLL).await;
                 let alive = this.update(cx, |this, cx| {
                     this.poll_tray(cx);
+                    this.poll_taskbar(cx);
                     this.sync_discord();
                     let status = this.audio.status();
                     if status == this.status {
@@ -2163,8 +2201,6 @@ impl Root {
             return;
         }
         self.notice_popup = true;
-        self.fades.jump("notice-popup", 0.);
-        self.fades.tween("notice-popup", 1., PAGE_FADE, 0.);
         self.load_notifications(cx);
         cx.notify();
     }
@@ -2271,6 +2307,34 @@ impl Root {
             self.settings_screen = settings::Screen::Main;
         }
         cx.notify();
+    }
+
+    fn typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        [
+            &self.rpc_details,
+            &self.rpc_state,
+            &self.search_input,
+            &self.likes_filter,
+            &self.comment.input,
+        ]
+        .into_iter()
+        .any(|input| input.read(cx).focus_handle().is_focused(window))
+    }
+
+    fn poll_taskbar(&mut self, cx: &mut Context<Self>) {
+        let active = self.now.is_some();
+        let playing = self.status.playing || self.now.as_ref().is_some_and(|now| now.loading);
+        let Some(taskbar) = self.taskbar.as_mut() else {
+            return;
+        };
+        taskbar.sync(playing, active);
+        for button in taskbar.clicks() {
+            match button {
+                crate::taskbar::Button::Previous => self.previous(cx),
+                crate::taskbar::Button::Toggle => self.toggle(cx),
+                crate::taskbar::Button::Next => self.next(cx),
+            }
+        }
     }
 
     fn poll_tray(&mut self, cx: &mut Context<Self>) {
@@ -2390,9 +2454,10 @@ impl Root {
             self.sign_in(window, cx);
             return;
         }
-        if self.comment.track != Some(track) {
+        if self.comment.track != Some(track) || self.comment.reply.is_some() {
             self.comment.track = Some(track);
             self.comment.reply_at = None;
+            self.comment.reply = None;
             self.comment.input.update(cx, |input, cx| input.clear(cx));
         }
         let focus = self.comment.input.read(cx).focus_handle().clone();
@@ -2438,10 +2503,14 @@ impl Root {
     }
 
     fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.blur(cx);
+        window.focus(&self.focus, cx);
+        if self.comment.reply.is_some() {
+            self.comment.input.update(cx, |input, cx| input.clear(cx));
+        }
         if self.comment.input.read(cx).text().is_empty() {
             self.comment.track = None;
             self.comment.reply_at = None;
+            self.comment.reply = None;
         }
         cx.notify();
     }
@@ -2488,6 +2557,8 @@ impl Root {
                 if done {
                     if this.comment.track == Some(track) {
                         this.comment.input.update(cx, |input, cx| input.clear(cx));
+                        this.comment.reply = None;
+                        this.comment.reply_at = None;
                     }
                     for item in &mut this.library.feed {
                         if item.track_id == Some(track) {
@@ -2595,6 +2666,17 @@ impl Render for Root {
             menu: self.profile_menu,
         };
         div()
+            .key_context("Player")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle(cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                    if !this.typing(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                }),
+            )
             .size_full()
             .relative()
             .bg(theme::bg())
@@ -2791,6 +2873,11 @@ const BLUR: f32 = 48.;
 const SATURATION: f32 = 1.6;
 
 pub fn glass(radius: f32, hover: f32) -> impl IntoElement {
+    glass_fade(radius, hover, 1.)
+}
+
+pub fn glass_fade(radius: f32, hover: f32, shown: f32) -> impl IntoElement {
+    let blur = ((shown - 0.4) / 0.6).clamp(0., 1.);
     let tint = div()
         .absolute()
         .inset_0()
@@ -2803,12 +2890,14 @@ pub fn glass(radius: f32, hover: f32) -> impl IntoElement {
             gpui::canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    window.paint_backdrop(
-                        bounds,
-                        gpui::Corners::all(px(radius)),
-                        px(BLUR),
-                        SATURATION,
-                    )
+                    if blur > 0.01 {
+                        window.paint_backdrop(
+                            bounds,
+                            gpui::Corners::all(px(radius)),
+                            px(BLUR * blur),
+                            1. + (SATURATION - 1.) * blur,
+                        )
+                    }
                 },
             )
             .absolute()

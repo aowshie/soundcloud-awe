@@ -135,7 +135,7 @@ pub fn sidebar(root: &Root, cx: &mut Context<Root>) -> gpui::Div {
                         .to_uppercase()
                     ),
                     crate::i18n::tr("View all"),
-                    Some(|this, _, cx| this.open(Page::Likes, cx)),
+                    Some(|this, _, cx| this.open_likes(cx)),
                     root,
                     cx,
                 ))
@@ -241,6 +241,7 @@ pub fn placeholder() -> impl IntoElement {
             .child(skeleton(240., 24.))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .gap(px(20.))
                     .overflow_hidden()

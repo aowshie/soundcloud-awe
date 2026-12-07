@@ -62,13 +62,9 @@ fn toggle(
 ) -> AnyElement {
     let target = if on { 1. } else { 0. };
     let key = format!("{id}-on");
-    let fill_key = format!("{id}-fill");
     root.fades
         .glide(key.clone(), target, Duration::from_millis(260), target);
-    root.fades
-        .tween(fill_key.clone(), target, Duration::from_millis(320), target);
     let value = root.fades.value_or(&key, target);
-    let fill = root.fades.value_or(&fill_key, target);
     let pressed = root.fades.pressed(id);
     let stretch = 3. * pressed;
     let travel = TRACK - KNOB - 4.;
@@ -80,7 +76,7 @@ fn toggle(
         .h(px(KNOB + 4.))
         .rounded_full()
         .cursor_pointer()
-        .bg(theme::mix(theme::glass_hover(), theme::accent(), fill))
+        .bg(theme::mix(theme::glass_hover(), theme::fg_3(), value))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             change(&mut this.settings, !on);
             this.save_settings(cx);
@@ -93,11 +89,7 @@ fn toggle(
                 .w(px(KNOB + stretch))
                 .h(px(KNOB))
                 .rounded_full()
-                .bg(theme::mix(
-                    gpui::rgb(0xffffff),
-                    theme::on_accent(),
-                    if theme::is_light() { 0. } else { fill },
-                ))
+                .bg(gpui::rgb(0xffffff))
                 .shadow(vec![gpui::BoxShadow {
                     color: gpui::hsla(0., 0., 0., 0.16),
                     offset: gpui::point(px(0.), px(1.)),
@@ -714,7 +706,7 @@ static PAUSED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mute
 
 const TIP: f32 = 230.;
 
-fn hint(id: &'static str, text: &'static str, end: bool, root: &Root) -> AnyElement {
+fn hint(id: &'static str, text: &'static str, root: &Root) -> AnyElement {
     let shown = root.fades.value(id);
     div()
         .id(id)
@@ -737,8 +729,8 @@ fn hint(id: &'static str, text: &'static str, end: bool, root: &Root) -> AnyElem
                     div()
                         .absolute()
                         .bottom(px(16. + 4. * shown))
-                        .when(!end, |el| el.left(px(7. - TIP / 2.)).justify_center())
-                        .when(end, |el| el.right(px(-12.)).justify_end())
+                        .left(px(7. - TIP / 2.))
+                        .justify_center()
                         .w(px(TIP))
                         .flex()
                         .opacity(shown)
@@ -795,6 +787,7 @@ fn preview(root: &Root) -> AnyElement {
         )
     });
     let card = div()
+        .flex_none()
         .rounded(px(16.))
         .overflow_hidden()
         .bg(gpui::rgb(0x2b2d31))
@@ -876,7 +869,6 @@ fn preview(root: &Root) -> AnyElement {
                                     "On pause the second line is the time, so it shows here instead of the artist.",
                                     "На паузе вторая строка — время, поэтому здесь оно вместо артиста.",
                                 ),
-                                true,
                                 root,
                             ))
                         }),
@@ -945,7 +937,6 @@ fn preview(root: &Root) -> AnyElement {
                             "Discord draws this timer itself. The app can\u{2019}t hide it.",
                             "Этот таймер рисует сам Discord, приложение не может его убрать.",
                         ),
-                        false,
                         root,
                     ))
                     .into_any_element(),
