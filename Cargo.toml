@@ -1,0 +1,37 @@
+[package]
+name = "soundcloud"
+version = "2.0.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.22"
+discord-rich-presence = "1.1"
+raw-window-handle = "0.6"
+tray-icon = "0.21"
+minisign-verify = "0.2"
+gpui = { path = "gpui/crates/gpui", default-features = false, features = ["font-kit"] }
+gpui_platform = { path = "gpui/crates/gpui_platform" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+keyring = { version = "3", features = ["windows-native"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+unicode-segmentation = "1.13"
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "isomp4"] }
+ureq = { version = "3", default-features = false, features = ["json", "gzip", "native-tls"] }
+wry = { version = "0.58", default-features = false }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug-assertions = false

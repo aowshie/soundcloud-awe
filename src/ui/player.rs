@@ -1,0 +1,451 @@
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, SharedString,
+    canvas, div, prelude::*, px, svg,
+};
+
+use super::fade::{FOLLOW, Fades, GLIDE, GROW, SETTLE};
+use super::slider::{self, Track};
+use super::{Page, Repeat, Root, artwork, duration, glass};
+use crate::theme;
+
+const HEIGHT: f32 = 68.;
+const RADIUS: f32 = 22.;
+const PRESS_SHRINK: f32 = 0.14;
+const LARGE: f32 = 24.;
+const SMALL: f32 = 16.;
+const HEART: f32 = 18.;
+const INFO: f32 = 160.;
+const ART_RADIUS: f32 = 8.;
+const INSET: f32 = 12.;
+const ART: f32 = HEIGHT - 2. * INSET;
+const PROGRESS_HOVER: &str = "progress-hover";
+const PROGRESS_PRESS: &str = "progress-press";
+const PROGRESS_SHOWN: &str = "progress-shown";
+pub const CONTROL: f32 = 36.;
+
+pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
+    let now = root.now.as_ref()?;
+    let item = now.queue.get(now.index)?;
+    root.fades
+        .glide("player-in", 1., std::time::Duration::from_millis(520), 0.);
+    let arrive = root.fades.value_or("player-in", 1.);
+    let status = root.status;
+    let total = if status.duration_ms > 0 {
+        status.duration_ms
+    } else {
+        item.duration_ms
+    };
+    let position = status.position_ms.min(total);
+    let progress = if total > 0 {
+        position as f32 / total as f32
+    } else {
+        0.
+    };
+    let playing = status.playing || now.loading;
+    let state = if playing { 1. } else { 0. };
+    root.fades.glide(
+        "play-state",
+        state,
+        std::time::Duration::from_millis(260),
+        state,
+    );
+    let flip = root.fades.value_or("play-state", state);
+    let pop = 1. - 0.6 * flip * (1. - flip);
+    let subtitle = if now.failed {
+        crate::i18n::tr("Can't play this track").to_owned()
+    } else {
+        item.subtitle.clone()
+    };
+
+    let info = div()
+        .flex_none()
+        .w(px(INFO))
+        .flex()
+        .flex_col()
+        .child(super::feed::link_text(
+            "player-artist".into(),
+            subtitle,
+            item.user_id.map(Page::User),
+            13.,
+            18.,
+            if now.failed {
+                theme::accent()
+            } else {
+                theme::fg_2()
+            },
+            false,
+            root,
+            cx,
+        ))
+        .child(super::feed::link_text(
+            "player-title".into(),
+            item.title.clone(),
+            item.track_id.map(Page::Track),
+            14.,
+            20.,
+            theme::fg(),
+            true,
+            root,
+            cx,
+        ));
+
+    let hover = root.fades.value(PROGRESS_HOVER);
+    let press = root.fades.value(PROGRESS_PRESS);
+    let shown = if root.scrub.is_some() || root.fades.moving(PROGRESS_SHOWN) {
+        root.fades.value_or(PROGRESS_SHOWN, progress)
+    } else {
+        progress
+    };
+    let shown_position = match root.scrub {
+        Some(ratio) => (total as f32 * ratio) as u64,
+        None => position,
+    };
+    let scrubbing = root.scrub.is_some();
+    let entity = cx.weak_entity();
+    let follow = canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            if scrubbing {
+                slider::follow(
+                    window,
+                    entity.clone(),
+                    |this, position, cx| this.scrub_to(position.x, cx),
+                    |this, cx| this.finish_scrub(cx),
+                );
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let timeline = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .text_color(theme::fg_3())
+        .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+            "tnum".into(),
+            1,
+        )])))
+        .child(div().flex_none().child(duration(shown_position)))
+        .child(
+            div()
+                .id("progress")
+                .relative()
+                .flex_1()
+                .h(px(16.))
+                .cursor_pointer()
+                .on_hover(root.fades.hover_with(PROGRESS_HOVER, GROW))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.start_scrub(event.position.x, cx)
+                    }),
+                )
+                .child(slider::track(
+                    Track {
+                        progress: shown,
+                        thickness: 6.,
+                        offset: 1.,
+                        base: theme::track(),
+                        fill: theme::mix(
+                            theme::track_fill(),
+                            theme::icon_hover(),
+                            hover.max(press),
+                        ),
+                    },
+                    root.progress_bounds.clone(),
+                ))
+                .child(follow),
+        )
+        .child(div().flex_none().child(duration(total)));
+
+    let small = |id, path, on| control(id, path, SMALL, on, &root.fades);
+    let controls = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(
+            control("previous", "icons/backward.svg", LARGE, None, &root.fades)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.previous(cx))),
+        )
+        .child(
+            button_scaled(
+                "play-pause",
+                if playing {
+                    "icons/pause.svg"
+                } else {
+                    "icons/play.svg"
+                },
+                CONTROL,
+                LARGE,
+                None,
+                pop,
+                &root.fades,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle(cx))),
+        )
+        .child(
+            control("next", "icons/forward.svg", LARGE, None, &root.fades)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next(cx))),
+        )
+        .child(
+            div()
+                .relative()
+                .child(
+                    small(
+                        "shuffle",
+                        "icons/shuffle.svg",
+                        root.shuffle.then(theme::accent),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_shuffle(cx))),
+                )
+                .child(dot("shuffle-dot", root.shuffle, &root.fades)),
+        )
+        .child(
+            div()
+                .relative()
+                .child(
+                    small(
+                        "repeat",
+                        "icons/repeat.svg",
+                        (root.repeat != Repeat::Off).then(theme::accent),
+                    )
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cycle_repeat(cx))),
+                )
+                .child(dot("repeat-dot", root.repeat != Repeat::Off, &root.fades))
+                .when(root.repeat == Repeat::One, |el| el.child(badge())),
+        );
+
+    let liked = root.liked();
+    let track = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(artwork(
+            root.image(item.artwork.as_ref(), ART),
+            ART,
+            ART_RADIUS,
+        ))
+        .child(info)
+        .child(
+            control(
+                "like",
+                if liked {
+                    "icons/heart_fill.svg"
+                } else {
+                    "icons/heart.svg"
+                },
+                HEART,
+                liked.then(theme::icon_hover),
+                &root.fades,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_like(window, cx))),
+        );
+
+    let pill = div()
+        .id("player")
+        .occlude()
+        .relative()
+        .w_full()
+        .max_w(px({
+            let full = (root.viewport - 2. * theme::EDGE).max(0.);
+            let target = match root.settings.dock {
+                crate::settings::Dock::Normal => full.min(1040.),
+                crate::settings::Dock::Wide => full,
+            };
+            root.fades.glide(
+                "dock-width",
+                target,
+                std::time::Duration::from_millis(360),
+                target,
+            );
+            root.fades.value_or("dock-width", target)
+        }))
+        .h(px(HEIGHT))
+        .rounded(px(RADIUS))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.3),
+            offset: gpui::point(px(0.), px(8.)),
+            blur_radius: px(24.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(glass(RADIUS, 0.))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .px(px(INSET))
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(controls)
+                .child(timeline)
+                .child(super::volume::render(root, cx))
+                .child(track),
+        );
+
+    Some(
+        div()
+            .absolute()
+            .bottom(px(16. - 36. * (1. - arrive)))
+            .opacity(arrive)
+            .left_0()
+            .right_0()
+            .px(px(theme::EDGE))
+            .flex()
+            .justify_center()
+            .child(pill)
+            .into_any_element(),
+    )
+}
+
+fn dot(id: &'static str, on: bool, fades: &Fades) -> impl IntoElement {
+    let target = if on { 1. } else { 0. };
+    fades.glide(id, target, std::time::Duration::from_millis(240), target);
+    let shown = fades.value_or(id, target);
+    let size = 4. * shown;
+    div()
+        .absolute()
+        .bottom(px(2.))
+        .left(px(CONTROL / 2. - size / 2.))
+        .size(px(size))
+        .rounded_full()
+        .bg(theme::accent())
+        .opacity(shown)
+}
+
+fn badge() -> impl IntoElement {
+    div()
+        .absolute()
+        .top(px(2.))
+        .right(px(2.))
+        .size(px(12.))
+        .rounded_full()
+        .bg(theme::accent())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(8.))
+        .line_height(px(12.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(theme::on_accent())
+        .child("1")
+}
+
+pub fn control(
+    id: &'static str,
+    path: &'static str,
+    size: f32,
+    tint: Option<gpui::Rgba>,
+    fades: &Fades,
+) -> gpui::Stateful<gpui::Div> {
+    button(id, path, CONTROL, size, tint, fades)
+}
+
+pub fn button(
+    id: impl Into<SharedString>,
+    path: &'static str,
+    frame: f32,
+    size: f32,
+    tint: Option<gpui::Rgba>,
+    fades: &Fades,
+) -> gpui::Stateful<gpui::Div> {
+    button_scaled(id, path, frame, size, tint, 1., fades)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button_scaled(
+    id: impl Into<SharedString>,
+    path: &'static str,
+    frame: f32,
+    size: f32,
+    tint: Option<gpui::Rgba>,
+    extra: f32,
+    fades: &Fades,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let hover = fades.value(&id);
+    let press_id = SharedString::from(format!("{id}-press"));
+    let press = fades.value(&press_id);
+    let color =
+        tint.unwrap_or_else(|| theme::mix(theme::icon(), theme::icon_hover(), hover.max(press)));
+    let down = fades.press(press_id.clone(), true);
+    let up = fades.press(press_id.clone(), false);
+    let up_out = fades.press(press_id, false);
+    let scale = (1. - PRESS_SHRINK * press) * extra;
+    let nudge = if path == "icons/play.svg" {
+        (size / 12.).round()
+    } else {
+        0.
+    };
+    div()
+        .id(id.clone())
+        .flex_none()
+        .size(px(frame))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_hover(fades.hover(id))
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            down(&event.button, window, cx)
+        })
+        .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+            up(&event.button, window, cx)
+        })
+        .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+            up_out(&event.button, window, cx)
+        })
+        .child(
+            svg()
+                .path(path)
+                .size(px(size))
+                .ml(px(nudge))
+                .text_color(color)
+                .with_transformation(gpui::Transformation::scale(gpui::size(scale, scale))),
+        )
+}
+
+impl Root {
+    fn ratio_at(&self, x: Pixels) -> Option<f32> {
+        let bounds = self.progress_bounds.get();
+        let width = f32::from(bounds.size.width);
+        (width > 0.).then(|| (f32::from(x - bounds.origin.x) / width).clamp(0., 1.))
+    }
+
+    fn start_scrub(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if let Some(ratio) = self.ratio_at(x) {
+            let duration = self.status.duration_ms.max(1) as f32;
+            let current = (self.status.position_ms as f32 / duration).clamp(0., 1.);
+            self.scrub = Some(ratio);
+            self.fades.jump(PROGRESS_SHOWN, current);
+            self.fades.glide(PROGRESS_SHOWN, ratio, GLIDE, current);
+            self.fades.swell(PROGRESS_PRESS, 1., 0.);
+            cx.notify();
+        }
+    }
+
+    fn scrub_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if self.scrub.is_some()
+            && let Some(ratio) = self.ratio_at(x)
+        {
+            self.scrub = Some(ratio);
+            self.fades.glide(PROGRESS_SHOWN, ratio, FOLLOW, ratio);
+            cx.notify();
+        }
+    }
+
+    fn finish_scrub(&mut self, cx: &mut Context<Self>) {
+        if let Some(ratio) = self.scrub.take() {
+            self.fades.tween(PROGRESS_PRESS, 0., SETTLE, 0.);
+            self.seek(ratio, cx);
+            cx.notify();
+        }
+    }
+}

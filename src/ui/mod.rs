@@ -1,0 +1,2829 @@
+mod captcha;
+mod connect;
+mod cover;
+mod fade;
+mod feed;
+mod field;
+mod home;
+mod input;
+mod notices;
+mod pages;
+mod player;
+mod scroll;
+mod settings;
+mod side;
+mod sign_in;
+mod slider;
+mod switch;
+mod top_bar;
+mod volume;
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, AnyWindowHandle, Bounds, Context, IntoElement, Pixels, Render, RenderImage, Window,
+    div, img, prelude::*, px,
+};
+
+use crate::api::{self, ApiError, Item, Library, Session};
+use crate::audio::{Audio, Status};
+use crate::thumb::{self, Thumbs};
+use crate::{theme, token};
+
+const IMAGE_WORKERS: usize = 4;
+const IMAGE_CAP: usize = 420;
+const AMBIENT_FRAME: Duration = Duration::from_millis(40);
+const HERO_CAP: usize = 12;
+const STATUS_POLL: Duration = Duration::from_millis(100);
+const PREFETCH_TTL: Duration = Duration::from_secs(600);
+const SIDE_MIN: f32 = 1080.;
+const NOTICES: usize = 50;
+const COPIED_TIME: Duration = Duration::from_millis(1600);
+const COMMENT_MAX: usize = 1000;
+const SEARCH_MAX: usize = 200;
+const HISTORY_MAX: usize = 32;
+const SIDE_ITEMS: usize = 3;
+pub const SET_ROWS: usize = 5;
+pub const HERO: f32 = 280.;
+const PAGE: &str = "page";
+const PAGE_FADE: Duration = Duration::from_millis(220);
+const PAGE_SHIFT: f32 = 8.;
+const RESTART_THRESHOLD_MS: u64 = 3000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    Feed,
+    Track(u64),
+    User(u64),
+    Search,
+    Playlist(u64),
+    People(People, u64),
+    History,
+    Notifications,
+    Likes,
+}
+
+pub enum Updating {
+    Idle,
+    Checking,
+    Latest,
+    Available(crate::update::Update),
+    Installing,
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum People {
+    Likes,
+    Following,
+    Followers,
+    Likers,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    Feed,
+    Detail,
+    Related,
+    Profile,
+    Likes,
+    Search,
+    Playlist,
+    History,
+    MyLikes,
+    Liked,
+    People,
+    Set(u64),
+}
+
+pub struct TrackView {
+    id: u64,
+    detail: Option<api::TrackDetail>,
+    comments: Vec<api::CommentEntry>,
+    timed: Vec<api::CommentEntry>,
+    related: Vec<Item>,
+    likers: Vec<api::Profile>,
+    loading: bool,
+    expanded: bool,
+    sort: api::CommentSort,
+    comment_likes: HashMap<u64, (u64, bool)>,
+}
+
+pub struct LikesView {
+    items: Vec<Item>,
+    next: Option<String>,
+    loading: bool,
+    failed: bool,
+    known: usize,
+}
+
+pub struct PlaylistView {
+    key: u64,
+    detail: Option<api::PlaylistDetail>,
+    loading: bool,
+}
+
+pub struct PeopleView {
+    kind: People,
+    id: u64,
+    owner: Option<String>,
+    avatar: Option<String>,
+    people: Vec<api::Profile>,
+    items: Vec<Item>,
+    loading: bool,
+}
+
+pub struct UserView {
+    id: u64,
+    profile: Option<api::Profile>,
+    tab: api::Tab,
+    tabs: HashMap<api::Tab, Vec<Item>>,
+    next: HashMap<api::Tab, String>,
+    tab_loading: bool,
+    more: bool,
+    links: Vec<api::Link>,
+    likes: Vec<Item>,
+    followings: Vec<api::Profile>,
+    comments: Vec<api::UserComment>,
+    loading: bool,
+}
+
+impl UserView {
+    fn items(&self) -> &[Item] {
+        self.tabs
+            .get(&self.tab)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Tracks,
+    People,
+    Albums,
+    Playlists,
+}
+
+impl Scope {
+    pub const SHOWN: [Scope; 5] = [
+        Scope::All,
+        Scope::Tracks,
+        Scope::People,
+        Scope::Albums,
+        Scope::Playlists,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::All => crate::i18n::tr("All"),
+            Scope::Tracks => crate::i18n::tr("Tracks"),
+            Scope::People => crate::i18n::tr("People"),
+            Scope::Albums => crate::i18n::tr("Albums"),
+            Scope::Playlists => crate::i18n::tr("Playlists"),
+        }
+    }
+}
+
+pub struct SearchView {
+    query: String,
+    scope: Scope,
+    found: api::Found,
+    loading: bool,
+}
+
+impl SearchView {
+    fn items(&self) -> &[Item] {
+        match self.scope {
+            Scope::Albums => &self.found.albums,
+            Scope::Playlists => &self.found.playlists,
+            _ => &self.found.tracks,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Loading,
+    Ready,
+    Failed,
+}
+
+pub struct Root {
+    page: Page,
+    state: State,
+    session: Arc<Session>,
+    library: Library,
+    images: HashMap<String, Thumbs>,
+    wanted: std::cell::RefCell<Vec<String>>,
+    frame: u64,
+    heroes: HashMap<String, Arc<RenderImage>>,
+    ambients: HashMap<String, (Arc<RenderImage>, Arc<RenderImage>)>,
+    ambient_live: Cell<bool>,
+    ambient_tick: bool,
+    epoch: Instant,
+    scale: f32,
+    requested: HashSet<String>,
+    image_failures: HashMap<String, u8>,
+    sign_in_window: Option<AnyWindowHandle>,
+    captcha_window: Option<AnyWindowHandle>,
+    prefetched: HashMap<u64, Prefetched>,
+    pending: Option<(Pending, Bounds<Pixels>)>,
+    waves: HashMap<String, Arc<Vec<f32>>>,
+    comment: Comment,
+    copied: Option<u64>,
+    start_ratio: Option<f32>,
+    wave_scrub: Option<WaveScrub>,
+    wave_hover: Option<(String, f32)>,
+    audio: Audio,
+    now: Option<NowPlaying>,
+    status: Status,
+    progress_bounds: Rc<Cell<Bounds<Pixels>>>,
+    scrub: Option<f32>,
+    shuffle: bool,
+    repeat: Repeat,
+    volume: volume::Volume,
+    fades: fade::Fades,
+    home_scroll: scroll::Smooth,
+    shelf_scrolls: std::cell::RefCell<HashMap<String, gpui::ScrollHandle>>,
+    feed_scroll: scroll::Smooth,
+    detail_scroll: scroll::Smooth,
+    settings_scroll: scroll::Smooth,
+    settings_closed: HashSet<&'static str>,
+    history: Vec<Page>,
+    switch_spans: switch::Spans,
+    viewport: f32,
+    viewport_h: f32,
+    sticky: side::Sticky,
+    feed_side: bool,
+    settings: crate::settings::Settings,
+    applied: crate::settings::Settings,
+    updating: Updating,
+    settings_open: bool,
+    settings_screen: settings::Screen,
+    rpc_details: gpui::Entity<input::TextInput>,
+    rpc_state: gpui::Entity<input::TextInput>,
+    icon_images: Vec<Arc<gpui::Image>>,
+    hwnd: Option<isize>,
+    tray: Option<crate::tray::Tray>,
+    discord: crate::discord::Discord,
+    notifications: Vec<api::Notification>,
+    notices_loading: bool,
+    notice_popup: bool,
+    notice_filter: Option<api::Notice>,
+    filter_menu: bool,
+    bell_hovered: Rc<Cell<bool>>,
+    title_copied: bool,
+    track_view: Option<TrackView>,
+    playlist_view: Option<PlaylistView>,
+    sets: HashMap<String, Arc<api::PlaylistDetail>>,
+    people_view: Option<PeopleView>,
+    playlist_urns: std::cell::RefCell<HashMap<u64, String>>,
+    suggested_offset: usize,
+    user_view: Option<UserView>,
+    search_view: Option<SearchView>,
+    search_input: gpui::Entity<input::TextInput>,
+    likes_view: Option<LikesView>,
+    likes_filter: gpui::Entity<input::TextInput>,
+    likes_query: String,
+    placeholders: Option<bool>,
+    field_hovered: Rc<Cell<bool>>,
+}
+
+struct Prefetched {
+    at: Instant,
+    hls: Arc<api::Hls>,
+    head: Vec<Vec<u8>>,
+}
+
+enum Pending {
+    Like(u64, u64, bool),
+    Comment(u64, String, u64),
+    Follow(u64, bool),
+}
+
+pub struct WaveScrub {
+    id: String,
+    list: List,
+    index: usize,
+    current: bool,
+    bounds: Bounds<Pixels>,
+    ratio: f32,
+}
+
+pub struct Comment {
+    input: gpui::Entity<input::TextInput>,
+    track: Option<u64>,
+    sending: bool,
+    reply_at: Option<u64>,
+}
+
+pub fn bind_keys(cx: &mut gpui::App) {
+    input::bind(cx);
+}
+
+pub struct NowPlaying {
+    queue: Vec<Item>,
+    original: Vec<Item>,
+    index: usize,
+    loading: bool,
+    failed: bool,
+    request: u64,
+}
+
+impl Root {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut root = Self {
+            page: Page::Home,
+            state: State::Loading,
+            session: Arc::new(Session::new(token::load())),
+            library: Library::default(),
+            images: HashMap::new(),
+            wanted: std::cell::RefCell::new(Vec::new()),
+            frame: 0,
+            heroes: HashMap::new(),
+            ambients: HashMap::new(),
+            ambient_live: Cell::new(false),
+            ambient_tick: false,
+            epoch: Instant::now(),
+            scale: 1.,
+            requested: HashSet::new(),
+            image_failures: HashMap::new(),
+            sign_in_window: None,
+            captcha_window: None,
+            pending: None,
+            waves: HashMap::new(),
+            comment: Comment {
+                input: cx.new(|cx| {
+                    input::TextInput::new(crate::i18n::tr("Write a comment"), COMMENT_MAX, cx)
+                }),
+                track: None,
+                sending: false,
+                reply_at: None,
+            },
+            copied: None,
+            start_ratio: None,
+            wave_scrub: None,
+            wave_hover: None,
+            prefetched: HashMap::new(),
+            audio: Audio::new(),
+            now: None,
+            status: Status::default(),
+            progress_bounds: Rc::new(Cell::new(Bounds::default())),
+            scrub: None,
+            shuffle: false,
+            repeat: Repeat::Off,
+            volume: volume::Volume::default(),
+            fades: fade::Fades::default(),
+            home_scroll: scroll::Smooth::default(),
+            shelf_scrolls: std::cell::RefCell::new(HashMap::new()),
+            feed_scroll: scroll::Smooth::default(),
+            detail_scroll: scroll::Smooth::default(),
+            settings_scroll: scroll::Smooth::default(),
+            settings_closed: HashSet::new(),
+            history: Vec::new(),
+            switch_spans: Default::default(),
+            viewport: 0.,
+            viewport_h: 0.,
+            sticky: Default::default(),
+            feed_side: false,
+            settings: crate::settings::load(),
+            applied: crate::settings::load(),
+            updating: Updating::Idle,
+            settings_open: false,
+            settings_screen: settings::Screen::Main,
+            rpc_details: cx
+                .new(|cx| input::TextInput::new("{title}", crate::settings::TEMPLATE_MAX, cx)),
+            rpc_state: cx
+                .new(|cx| input::TextInput::new("{artist}", crate::settings::TEMPLATE_MAX, cx)),
+            icon_images: settings::ICONS
+                .iter()
+                .map(|icon| {
+                    Arc::new(gpui::Image::from_bytes(
+                        gpui::ImageFormat::Png,
+                        settings::icon_bytes(*icon).to_vec(),
+                    ))
+                })
+                .collect(),
+            hwnd: crate::native::hwnd(window),
+            tray: None,
+            discord: crate::discord::Discord::new(),
+            notifications: Vec::new(),
+            notices_loading: false,
+            notice_popup: false,
+            notice_filter: None,
+            filter_menu: false,
+            bell_hovered: Rc::new(Cell::new(false)),
+            title_copied: false,
+            track_view: None,
+            playlist_view: None,
+            sets: HashMap::new(),
+            people_view: None,
+            playlist_urns: std::cell::RefCell::new(HashMap::new()),
+            suggested_offset: 0,
+            user_view: None,
+            search_view: None,
+            search_input: cx
+                .new(|cx| input::TextInput::new(crate::i18n::tr("Search"), SEARCH_MAX, cx)),
+            likes_view: None,
+            likes_filter: cx
+                .new(|cx| input::TextInput::new(crate::i18n::tr("Find in likes"), SEARCH_MAX, cx)),
+            likes_query: String::new(),
+            placeholders: None,
+            field_hovered: Rc::new(Cell::new(false)),
+        };
+        root.load(cx);
+        root.watch_audio(cx);
+        root.apply_settings();
+        let (details, state) = (
+            root.settings.discord.details.clone(),
+            root.settings.discord.state.clone(),
+        );
+        root.rpc_details
+            .update(cx, |input, cx| input.set_text(&details, cx));
+        root.rpc_state
+            .update(cx, |input, cx| input.set_text(&state, cx));
+        let handle = cx.entity().downgrade();
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        window.on_window_should_close(cx, move |_, cx| {
+            let Some(root) = handle.upgrade() else {
+                return true;
+            };
+            let root = root.read(cx);
+            match (
+                root.settings.general.close_to_tray && root.tray.is_some(),
+                root.hwnd,
+            ) {
+                (true, Some(hwnd)) => {
+                    crate::native::hide(hwnd);
+                    false
+                }
+                _ => true,
+            }
+        });
+        if root.settings.general.start_minimized {
+            match (root.tray.is_some(), root.hwnd) {
+                (true, Some(hwnd)) => crate::native::hide(hwnd),
+                _ => window.minimize_window(),
+            }
+        }
+        root
+    }
+
+    fn open(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == page {
+            return;
+        }
+        self.history.push(self.page);
+        if self.history.len() > HISTORY_MAX {
+            self.history.remove(0);
+        }
+        self.show(page, cx);
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.history.pop() {
+            self.show(page, cx);
+        }
+    }
+
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.fades.jump(PAGE, 0.);
+        self.fades.tween(PAGE, 1., PAGE_FADE, 0.);
+        match page {
+            Page::Track(id) if self.track_view.as_ref().is_none_or(|view| view.id != id) => {
+                self.detail_scroll.reset();
+                self.load_track(id, cx);
+            }
+            Page::User(id) if self.user_view.as_ref().is_none_or(|view| view.id != id) => {
+                self.detail_scroll.reset();
+                self.load_user(id, cx);
+            }
+            Page::Playlist(key)
+                if self
+                    .playlist_view
+                    .as_ref()
+                    .is_none_or(|view| view.key != key) =>
+            {
+                self.detail_scroll.reset();
+                self.load_playlist(key, cx);
+            }
+            Page::People(kind, id)
+                if self
+                    .people_view
+                    .as_ref()
+                    .is_none_or(|view| view.kind != kind || view.id != id) =>
+            {
+                self.detail_scroll.reset();
+                self.load_people(kind, id, cx);
+            }
+            Page::Track(_)
+            | Page::User(_)
+            | Page::Search
+            | Page::Playlist(_)
+            | Page::People(..)
+            | Page::History => self.detail_scroll.reset(),
+            Page::Notifications => {
+                self.detail_scroll.reset();
+                self.load_notifications(cx);
+            }
+            Page::Likes => {
+                self.detail_scroll.reset();
+                let stale = self
+                    .likes_view
+                    .as_ref()
+                    .is_none_or(|view| view.failed || view.known != self.library.liked.len());
+                if stale {
+                    self.load_likes(false, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn load_track(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.track_view = Some(TrackView {
+            id,
+            detail: None,
+            comments: Vec::new(),
+            timed: Vec::new(),
+            related: Vec::new(),
+            likers: Vec::new(),
+            loading: true,
+            expanded: false,
+            sort: api::CommentSort::Newest,
+            comment_likes: HashMap::new(),
+        });
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let (detail, comments, related, likers, comment_likes, timed) = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::scope(|scope| {
+                        let detail = scope.spawn(|| session.track(id).ok());
+                        let related = scope.spawn(|| session.related(id));
+                        let likers = scope.spawn(|| session.likers(id, 50));
+                        let timed = scope.spawn(|| session.timed_comments(id));
+                        let comments = session.comments(id, api::CommentSort::Newest);
+                        let ids: Vec<u64> = comments.iter().map(|comment| comment.id).collect();
+                        let comment_likes = session.comment_likes(id, &ids);
+                        (
+                            joined(detail),
+                            comments,
+                            joined(related),
+                            joined(likers),
+                            comment_likes,
+                            joined(timed),
+                        )
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this.track_view.as_mut().filter(|view| view.id == id) else {
+                    return;
+                };
+                let mut images: Vec<String> = Vec::new();
+                let mut waves: Vec<String> = Vec::new();
+                for item in detail.iter().map(|detail| &detail.item).chain(&related) {
+                    images.extend(item.artwork.clone());
+                    waves.extend(item.waveform.clone());
+                }
+                images.extend(comments.iter().filter_map(|comment| comment.avatar.clone()));
+                let hero = detail
+                    .as_ref()
+                    .and_then(|detail| detail.item.artwork.clone());
+                view.detail = detail;
+                view.comments = comments;
+                view.timed = timed;
+                view.related = related;
+                view.likers = likers;
+                view.comment_likes = comment_likes;
+                view.loading = false;
+                this.request_images(images, cx);
+                this.request_waves(waves, cx);
+                if let Some(url) = hero {
+                    this.request_hero(url, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn sort_comments(&mut self, sort: api::CommentSort, cx: &mut Context<Self>) {
+        let Some(view) = self.track_view.as_mut() else {
+            return;
+        };
+        if view.sort == sort {
+            return;
+        }
+        view.sort = sort;
+        let id = view.id;
+        self.reload_comments(id, cx);
+    }
+
+    fn reload_comments(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(sort) = self
+            .track_view
+            .as_ref()
+            .filter(|view| view.id == id)
+            .map(|view| view.sort)
+        else {
+            return;
+        };
+        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let (comments, likes) = cx
+                .background_executor()
+                .spawn(async move {
+                    let comments = session.comments(id, sort);
+                    let ids: Vec<u64> = comments.iter().map(|comment| comment.id).collect();
+                    let likes = session.comment_likes(id, &ids);
+                    (comments, likes)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this
+                    .track_view
+                    .as_mut()
+                    .filter(|view| view.id == id && view.sort == sort)
+                else {
+                    return;
+                };
+                let images: Vec<String> = comments
+                    .iter()
+                    .filter_map(|comment| comment.avatar.clone())
+                    .collect();
+                view.comments = comments;
+                view.comment_likes = likes;
+                this.request_images(images, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_comment_like(&mut self, comment: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.user_id.is_none() {
+            self.sign_in(window, cx);
+            return;
+        }
+        let Some(view) = self.track_view.as_mut() else {
+            return;
+        };
+        let track = view.id;
+        let entry = view.comment_likes.entry(comment).or_insert((0, false));
+        let liked = !entry.1;
+        *entry = (
+            if liked {
+                entry.0 + 1
+            } else {
+                entry.0.saturating_sub(1)
+            },
+            liked,
+        );
+        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.set_comment_like(track, comment, liked) })
+                .await;
+            if result.is_err() {
+                this.update(cx, |this, cx| {
+                    if let Some(entry) = this
+                        .track_view
+                        .as_mut()
+                        .filter(|view| view.id == track)
+                        .and_then(|view| view.comment_likes.get_mut(&comment))
+                    {
+                        *entry = (
+                            if liked {
+                                entry.0.saturating_sub(1)
+                            } else {
+                                entry.0 + 1
+                            },
+                            !liked,
+                        );
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn reply_comment(
+        &mut self,
+        track: u64,
+        permalink: String,
+        at: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_comment(track, window, cx);
+        if self.comment.track != Some(track) {
+            return;
+        }
+        self.comment.reply_at = Some(at);
+        let text = format!("@{permalink} ");
+        self.comment
+            .input
+            .update(cx, |input, cx| input.set_text(&text, cx));
+        cx.notify();
+    }
+
+    fn playlist_page(&self, urn: &str) -> Page {
+        let key = urn.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        self.playlist_urns
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| urn.to_owned());
+        Page::Playlist(key)
+    }
+
+    fn item_page(&self, item: &Item) -> Option<Page> {
+        match item.track_id {
+            Some(id) => Some(Page::Track(id)),
+            None if item.id.contains("playlist") => Some(self.playlist_page(&item.id)),
+            None => None,
+        }
+    }
+
+    fn load_playlist(&mut self, key: u64, cx: &mut Context<Self>) {
+        self.playlist_view = Some(PlaylistView {
+            key,
+            detail: None,
+            loading: true,
+        });
+        let Some(urn) = self.playlist_urns.borrow().get(&key).cloned() else {
+            return;
+        };
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let detail = cx
+                .background_executor()
+                .spawn(async move { session.playlist(&urn, true).ok() })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this.playlist_view.as_mut().filter(|view| view.key == key) else {
+                    return;
+                };
+                let mut images: Vec<String> = Vec::new();
+                if let Some(detail) = &detail {
+                    images.extend(detail.tracks.iter().filter_map(|item| item.artwork.clone()));
+                    images.extend(detail.featured.iter().filter_map(|p| p.avatar.clone()));
+                }
+                let hero = detail
+                    .as_ref()
+                    .and_then(|detail| detail.item.artwork.clone());
+                view.detail = detail;
+                view.loading = false;
+                this.request_images(images, cx);
+                if let Some(url) = hero {
+                    this.request_hero(url, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_people(&mut self, kind: People, id: u64, cx: &mut Context<Self>) {
+        self.people_view = Some(PeopleView {
+            kind,
+            id,
+            owner: None,
+            avatar: None,
+            people: Vec::new(),
+            items: Vec::new(),
+            loading: true,
+        });
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let (owner, avatar, people, items) = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::scope(|scope| {
+                        let head = scope.spawn(|| match kind {
+                            People::Likers => session
+                                .track(id)
+                                .map(|detail| (detail.item.title, detail.item.artwork))
+                                .unwrap_or_default(),
+                            _ => session
+                                .profile(id)
+                                .map(|profile| (profile.name, profile.avatar))
+                                .unwrap_or_default(),
+                        });
+                        let (people, items) = match kind {
+                            People::Likes => (Vec::new(), session.all_likes(id, 400)),
+                            People::Following => (session.followings(id, 60), Vec::new()),
+                            People::Followers => (session.followers(id, 60), Vec::new()),
+                            People::Likers => (session.likers(id, 60), Vec::new()),
+                        };
+                        let (owner, avatar) = joined(head);
+                        (owner, avatar, people, items)
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this
+                    .people_view
+                    .as_mut()
+                    .filter(|view| view.kind == kind && view.id == id)
+                else {
+                    return;
+                };
+                let mut images: Vec<String> =
+                    people.iter().filter_map(|p| p.avatar.clone()).collect();
+                images.extend(items.iter().filter_map(|item| item.artwork.clone()));
+                images.extend(avatar.clone());
+                let waves = items
+                    .iter()
+                    .filter_map(|item| item.waveform.clone())
+                    .collect();
+                view.owner = (!owner.is_empty()).then_some(owner);
+                view.avatar = avatar;
+                view.people = people;
+                view.items = items;
+                view.loading = false;
+                this.request_images(images, cx);
+                this.request_waves(waves, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_follow(&mut self, user: u64, window: &Window, cx: &mut Context<Self>) {
+        if self.library.user_id.is_none() {
+            self.sign_in(window, cx);
+            return;
+        }
+        let follow = !self.library.followings.contains(&user);
+        self.send_follow(user, follow, window.bounds(), cx);
+    }
+
+    fn send_follow(
+        &mut self,
+        user: u64,
+        follow: bool,
+        parent: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if follow {
+            self.library.followings.insert(user);
+        } else {
+            self.library.followings.remove(&user);
+        }
+        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.set_follow(user, follow) })
+                .await;
+            if let Err(error) = result {
+                this.update(cx, |this, cx| {
+                    if follow {
+                        this.library.followings.remove(&user);
+                    } else {
+                        this.library.followings.insert(user);
+                    }
+                    if let ApiError::Captcha(url) = error {
+                        this.pending = Some((Pending::Follow(user, follow), parent));
+                        this.show_captcha(url, parent, cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_suggested(&mut self, cx: &mut Context<Self>) {
+        self.suggested_offset = (self.suggested_offset + 3) % 30;
+        let offset = self.suggested_offset;
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let people = cx
+                .background_executor()
+                .spawn(async move { session.suggested(offset) })
+                .await;
+            if people.is_empty() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let images = people.iter().filter_map(|p| p.avatar.clone()).collect();
+                this.library.suggested = people;
+                this.request_images(images, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_for(&self, key: u64) -> Option<Arc<api::PlaylistDetail>> {
+        let urns = self.playlist_urns.borrow();
+        urns.get(&key).and_then(|urn| self.sets.get(urn)).cloned()
+    }
+
+    fn set_detail(&self, item: &Item) -> Option<(u64, Arc<api::PlaylistDetail>)> {
+        if item.track_id.is_some() {
+            return None;
+        }
+        let set = self.sets.get(&item.id)?.clone();
+        match self.playlist_page(&item.id) {
+            Page::Playlist(key) => Some((key, set)),
+            _ => None,
+        }
+    }
+
+    fn request_sets(&mut self, items: &[Item], cx: &mut Context<Self>) {
+        let urns: Vec<String> = items
+            .iter()
+            .filter(|item| item.track_id.is_none() && item.id.contains("playlist"))
+            .map(|item| item.id.clone())
+            .filter(|urn| self.requested.insert(format!("set:{urn}")))
+            .collect();
+        if urns.is_empty() {
+            return;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            for urn in urns {
+                let fetch = urn.clone();
+                let session = session.clone();
+                let detail = cx
+                    .background_executor()
+                    .spawn(async move { session.playlist(&fetch, false).ok() })
+                    .await;
+                let Some(detail) = detail else {
+                    continue;
+                };
+                let alive = this.update(cx, |this, cx| {
+                    let shown = detail.tracks.iter().take(SET_ROWS);
+                    let images = shown
+                        .clone()
+                        .filter_map(|item| item.artwork.clone())
+                        .collect();
+                    let waves = shown.filter_map(|item| item.waveform.clone()).collect();
+                    this.sets.insert(urn, Arc::new(detail));
+                    this.request_images(images, cx);
+                    this.request_waves(waves, cx);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn shelf_scroll(&self, id: &str) -> gpui::ScrollHandle {
+        self.shelf_scrolls
+            .borrow_mut()
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn slide_shelf(&mut self, id: &str, forward: bool, cx: &mut Context<Self>) {
+        let handle = self.shelf_scroll(id);
+        let current = f32::from(handle.offset().x);
+        let max = f32::from(handle.max_offset().x).max(0.);
+        let step = (f32::from(handle.bounds().size.width) * 0.8).max(200.);
+        let target = if forward {
+            current - step
+        } else {
+            current + step
+        }
+        .clamp(-max, 0.);
+        let key = format!("shelf-x-{id}");
+        self.fades.jump(key.clone(), current);
+        self.fades.glide(key, target, home::SLIDE, current);
+        cx.notify();
+    }
+
+    fn shelf_items(&self, id: &str) -> &[Item] {
+        self.library
+            .shelves
+            .iter()
+            .find(|shelf| shelf.id == id)
+            .map(|shelf| shelf.items.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn seek_comment(&mut self, track: u64, at_ms: u64, cx: &mut Context<Self>) {
+        let total = self
+            .track_view
+            .as_ref()
+            .and_then(|view| view.detail.as_ref())
+            .map_or(0, |detail| detail.item.duration_ms);
+        if self.current_track() == Some(track) && self.status.duration_ms > 0 {
+            self.seek(at_ms as f32 / self.status.duration_ms as f32, cx);
+            if !self.status.playing {
+                self.toggle(cx);
+            }
+        } else if total > 0 {
+            self.play_list_at(List::Detail, 0, at_ms as f32 / total as f32, cx);
+        }
+    }
+
+    fn request_hero(&mut self, url: String, cx: &mut Context<Self>) {
+        if self.heroes.contains_key(&url) {
+            return;
+        }
+        let scale = self.scale;
+        cx.spawn(async move |this, cx| {
+            let source = url.replace("-t300x300.", "-t500x500.");
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let (_, bytes) = api::image(&source)?;
+                    let hero = thumb::single(&bytes, scale, HERO)?;
+                    Some((hero, thumb::ambient(&bytes)))
+                })
+                .await;
+            if let Some((image, ambient)) = loaded {
+                this.update(cx, |this, cx| {
+                    if this.heroes.len() >= HERO_CAP {
+                        this.heroes.clear();
+                        this.ambients.clear();
+                    }
+                    if let Some(ambient) = ambient {
+                        this.ambients.insert(url.clone(), ambient);
+                    }
+                    this.heroes.insert(url, image);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn hero(&self, url: Option<&String>) -> Option<Arc<RenderImage>> {
+        url.and_then(|url| self.heroes.get(url).cloned())
+            .or_else(|| self.image(url, HERO))
+    }
+
+    fn load_user(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.user_view = Some(UserView {
+            id,
+            profile: None,
+            tab: api::Tab::All,
+            tabs: HashMap::new(),
+            next: HashMap::new(),
+            tab_loading: true,
+            more: false,
+            links: Vec::new(),
+            likes: Vec::new(),
+            followings: Vec::new(),
+            comments: Vec::new(),
+            loading: true,
+        });
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let (profile, (all, next), likes, followings, comments, links) = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::scope(|scope| {
+                        let profile = scope.spawn(|| session.profile(id).ok());
+                        let all = scope.spawn(|| session.user_tab_page(id, api::Tab::All, None));
+                        let followings = scope.spawn(|| session.followings(id, SIDE_ITEMS));
+                        let comments = scope.spawn(|| session.user_comments(id, SIDE_ITEMS));
+                        let links = scope.spawn(|| session.links(id));
+                        let mut likes = session.user_tab(id, api::Tab::Likes);
+                        likes.truncate(SIDE_ITEMS);
+                        (
+                            joined(profile),
+                            joined(all),
+                            likes,
+                            joined(followings),
+                            joined(comments),
+                            joined(links),
+                        )
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this.user_view.as_mut().filter(|view| view.id == id) else {
+                    return;
+                };
+                let mut images: Vec<String> = profile
+                    .iter()
+                    .chain(&followings)
+                    .filter_map(|person| person.avatar.clone())
+                    .collect();
+                images.extend(
+                    all.iter()
+                        .chain(&likes)
+                        .filter_map(|item| item.artwork.clone()),
+                );
+                let waves = all
+                    .iter()
+                    .filter_map(|item| item.waveform.clone())
+                    .collect();
+                view.profile = profile;
+                let sets = all.clone();
+                view.tabs.insert(api::Tab::All, all);
+                if let Some(next) = next {
+                    view.next.insert(api::Tab::All, next);
+                }
+                view.likes = likes;
+                view.followings = followings;
+                view.comments = comments;
+                view.links = links;
+                view.loading = false;
+                view.tab_loading = false;
+                this.request_sets(&sets, cx);
+                this.request_images(images, cx);
+                this.request_waves(waves, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn select_tab(&mut self, tab: api::Tab, cx: &mut Context<Self>) {
+        let Some(view) = self.user_view.as_mut() else {
+            return;
+        };
+        if view.tab == tab {
+            return;
+        }
+        view.tab = tab;
+        cx.notify();
+        if view.tabs.contains_key(&tab) {
+            return;
+        }
+        view.tab_loading = true;
+        self.load_tab(tab, None, cx);
+    }
+
+    fn load_tab(&mut self, tab: api::Tab, offset: Option<String>, cx: &mut Context<Self>) {
+        let Some(view) = self.user_view.as_mut() else {
+            return;
+        };
+        let id = view.id;
+        if offset.is_some() {
+            view.more = true;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let request = offset.clone();
+            let (items, next) = cx
+                .background_executor()
+                .spawn(async move { session.user_tab_page(id, tab, request.as_deref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this.user_view.as_mut().filter(|view| view.id == id) else {
+                    return;
+                };
+                let images = items
+                    .iter()
+                    .filter_map(|item| item.artwork.clone())
+                    .collect();
+                let waves = items
+                    .iter()
+                    .filter_map(|item| item.waveform.clone())
+                    .collect();
+                let sets = items.clone();
+                let list = view.tabs.entry(tab).or_default();
+                let seen: HashSet<String> = list.iter().map(|item| item.id.clone()).collect();
+                list.extend(items.into_iter().filter(|item| !seen.contains(&item.id)));
+                match next {
+                    Some(next) => view.next.insert(tab, next),
+                    None => view.next.remove(&tab),
+                };
+                if offset.is_some() {
+                    view.more = false;
+                } else if view.tab == tab {
+                    view.tab_loading = false;
+                }
+                this.request_sets(&sets, cx);
+                this.request_images(images, cx);
+                this.request_waves(waves, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn more_user_if_near_end(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.page, Page::User(_)) {
+            return;
+        }
+        let Some((tab, next)) = self.user_view.as_ref().and_then(|view| {
+            (!view.more && !view.tab_loading)
+                .then(|| view.next.get(&view.tab).map(|next| (view.tab, next.clone())))
+                .flatten()
+        }) else {
+            return;
+        };
+        let handle = &self.detail_scroll.handle;
+        let left = f32::from(handle.max_offset().y) + f32::from(handle.offset().y);
+        if left < 1200. {
+            self.load_tab(tab, Some(next), cx);
+        }
+    }
+
+    fn run_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).text().trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        window.blur(cx);
+        self.search_view = Some(SearchView {
+            query: query.clone(),
+            scope: Scope::All,
+            found: api::Found::default(),
+            loading: true,
+        });
+        if self.page == Page::Search {
+            self.show(Page::Search, cx);
+        } else {
+            self.open(Page::Search, cx);
+        }
+        let session = self.session.clone();
+        let request = query.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { session.search(&request) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this.search_view.as_mut().filter(|view| view.query == query)
+                else {
+                    return;
+                };
+                let items = found
+                    .tracks
+                    .iter()
+                    .chain(&found.albums)
+                    .chain(&found.playlists);
+                let mut images: Vec<String> = found
+                    .people
+                    .iter()
+                    .filter_map(|p| p.avatar.clone())
+                    .collect();
+                images.extend(items.clone().filter_map(|item| item.artwork.clone()));
+                let waves = items.filter_map(|item| item.waveform.clone()).collect();
+                let sets: Vec<Item> = found
+                    .albums
+                    .iter()
+                    .chain(&found.playlists)
+                    .cloned()
+                    .collect();
+                view.found = found;
+                view.loading = false;
+                this.request_sets(&sets, cx);
+                this.request_images(images, cx);
+                this.request_waves(waves, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn select_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if let Some(view) = self.search_view.as_mut()
+            && view.scope != scope
+        {
+            view.scope = scope;
+            cx.notify();
+        }
+    }
+
+    fn list_items(&self, list: List) -> Vec<Item> {
+        match list {
+            List::Feed => self.library.feed.clone(),
+            List::Playlist => self
+                .playlist_view
+                .as_ref()
+                .and_then(|view| view.detail.as_ref())
+                .map(|detail| detail.tracks.clone())
+                .unwrap_or_default(),
+            List::History => self.shelf_items("recent").to_vec(),
+            List::Set(key) => self
+                .set_for(key)
+                .map(|set| set.tracks.clone())
+                .unwrap_or_default(),
+            List::People => self
+                .people_view
+                .as_ref()
+                .map(|view| view.items.clone())
+                .unwrap_or_default(),
+            List::MyLikes => self.shelf_items("likes").to_vec(),
+            List::Liked => self.liked_items().into_iter().cloned().collect(),
+            List::Detail => self
+                .track_view
+                .as_ref()
+                .and_then(|view| view.detail.as_ref())
+                .map(|detail| vec![detail.item.clone()])
+                .unwrap_or_default(),
+            List::Related => self
+                .track_view
+                .as_ref()
+                .map(|view| view.related.clone())
+                .unwrap_or_default(),
+            List::Profile => self
+                .user_view
+                .as_ref()
+                .map(|view| view.items().to_vec())
+                .unwrap_or_default(),
+            List::Likes => self
+                .user_view
+                .as_ref()
+                .map(|view| view.likes.clone())
+                .unwrap_or_default(),
+            List::Search => self
+                .search_view
+                .as_ref()
+                .map(|view| view.items().to_vec())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn play_list(&mut self, list: List, index: usize, cx: &mut Context<Self>) {
+        let items = self.list_items(list);
+        self.play(&items, index, cx);
+    }
+
+    fn play_list_at(&mut self, list: List, index: usize, ratio: f32, cx: &mut Context<Self>) {
+        self.start_ratio = Some(ratio);
+        self.play_list(list, index, cx);
+        self.start_ratio = None;
+    }
+
+    fn play(&mut self, items: &[Item], index: usize, cx: &mut Context<Self>) {
+        let Some(chosen) = items.get(index).filter(|item| item.track_id.is_some()) else {
+            return;
+        };
+        let chosen_id = chosen.id.clone();
+        let queue: Vec<Item> = items
+            .iter()
+            .filter(|item| item.track_id.is_some())
+            .cloned()
+            .collect();
+        let index = queue
+            .iter()
+            .position(|item| item.id == chosen_id)
+            .unwrap_or(0);
+        let request = self.now.as_ref().map_or(0, |now| now.request + 1);
+        let original = queue.clone();
+        let (queue, index) = if self.shuffle {
+            shuffled(&queue, index)
+        } else {
+            (queue, index)
+        };
+        self.now = Some(NowPlaying {
+            queue,
+            original,
+            index,
+            loading: true,
+            failed: false,
+            request,
+        });
+        self.start_current(cx);
+    }
+
+    fn shuffle_list(&mut self, list: List, cx: &mut Context<Self>) {
+        let items = self.list_items(list);
+        let playable = items.iter().filter(|item| item.track_id.is_some()).count();
+        if playable == 0 {
+            return;
+        }
+        self.shuffle = true;
+        let pick = (RandomState::new().hash_one(playable) % playable as u64) as usize;
+        let index = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.track_id.is_some())
+            .nth(pick)
+            .map_or(0, |(index, _)| index);
+        self.play(&items, index, cx);
+    }
+
+    fn liked_items(&self) -> Vec<&Item> {
+        let Some(view) = self.likes_view.as_ref() else {
+            return Vec::new();
+        };
+        let filter = self.likes_query.to_lowercase();
+        let words: Vec<&str> = filter.split_whitespace().collect();
+        view.items
+            .iter()
+            .filter(|item| {
+                words.is_empty() || {
+                    let haystack = format!("{} {}", item.title, item.subtitle).to_lowercase();
+                    words.iter().all(|word| haystack.contains(word))
+                }
+            })
+            .collect()
+    }
+
+    fn load_likes(&mut self, more: bool, cx: &mut Context<Self>) {
+        let Some(user) = self.library.user_id else {
+            return;
+        };
+        let offset = match (&self.likes_view, more) {
+            (Some(view), true) if view.loading => return,
+            (Some(view), true) => match view.next.clone() {
+                Some(next) => Some(next),
+                None => return,
+            },
+            _ => None,
+        };
+        let known = self.library.liked.len();
+        match self.likes_view.as_mut().filter(|_| more) {
+            Some(view) => view.loading = true,
+            None => {
+                self.likes_view = Some(LikesView {
+                    items: Vec::new(),
+                    next: None,
+                    loading: true,
+                    failed: false,
+                    known,
+                })
+            }
+        }
+        cx.notify();
+        let session = self.session.clone();
+        let request = offset.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.track_likes(user, request.as_deref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this.likes_view.as_mut() else {
+                    return;
+                };
+                view.loading = false;
+                match result {
+                    Ok((items, next)) => {
+                        let images: Vec<String> = items
+                            .iter()
+                            .filter_map(|item| item.artwork.clone())
+                            .collect();
+                        let seen: HashSet<String> =
+                            view.items.iter().map(|item| item.id.clone()).collect();
+                        view.items
+                            .extend(items.into_iter().filter(|item| !seen.contains(&item.id)));
+                        view.next = next;
+                        view.failed = false;
+                        this.request_images(images, cx);
+                    }
+                    Err(_) => {
+                        if offset.is_none() {
+                            view.failed = true;
+                        }
+                        view.next = None;
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn more_likes_if_near_end(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Likes
+            || self
+                .likes_view
+                .as_ref()
+                .is_none_or(|view| view.loading || view.next.is_none())
+        {
+            return;
+        }
+        let handle = &self.detail_scroll.handle;
+        let left = f32::from(handle.max_offset().y) + f32::from(handle.offset().y);
+        if left < 1200. {
+            self.load_likes(true, cx);
+        }
+    }
+
+    fn play_shelf(&mut self, shelf: usize, index: usize, cx: &mut Context<Self>) {
+        if let Some(items) = self
+            .library
+            .shelves
+            .get(shelf)
+            .map(|shelf| shelf.items.clone())
+        {
+            self.play(&items, index, cx);
+        }
+    }
+
+    fn start_current(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_mut() else {
+            return;
+        };
+        let Some(track_id) = now.queue.get(now.index).and_then(|item| item.track_id) else {
+            return;
+        };
+        now.request += 1;
+        now.loading = true;
+        now.failed = false;
+        let request = now.request;
+        let length = now.queue.get(now.index).map_or(0, |item| item.duration_ms);
+        let start_ms = self
+            .start_ratio
+            .take()
+            .map_or(0, |ratio| (length as f32 * ratio.clamp(0., 1.)) as u64);
+        self.audio.stop();
+        self.status = Status::default();
+        self.prefetched
+            .retain(|_, entry| entry.at.elapsed() < PREFETCH_TTL);
+        if let Some(entry) = self.prefetched.remove(&track_id) {
+            now.loading = false;
+            self.audio.load(entry.hls, start_ms, entry.head);
+            self.prefetch_next(cx);
+            cx.notify();
+            return;
+        }
+        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let stream = cx
+                .background_executor()
+                .spawn(async move { session.stream(track_id) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(now) = this.now.as_mut().filter(|now| now.request == request) else {
+                    return;
+                };
+                now.loading = false;
+                match stream {
+                    Ok(hls) => {
+                        this.audio.load(Arc::new(hls), start_ms, Vec::new());
+                        this.prefetch_next(cx);
+                    }
+                    Err(_) => now.failed = true,
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn prefetch_next(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_ref() else {
+            return;
+        };
+        let next = if now.index + 1 < now.queue.len() {
+            now.index + 1
+        } else if self.repeat == Repeat::All {
+            0
+        } else {
+            return;
+        };
+        let Some(track_id) = now.queue.get(next).and_then(|item| item.track_id) else {
+            return;
+        };
+        if self.prefetched.contains_key(&track_id) {
+            return;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.prefetch(track_id) })
+                .await;
+            if let Ok((hls, head)) = result {
+                this.update(cx, |this, _| {
+                    this.prefetched.insert(
+                        track_id,
+                        Prefetched {
+                            at: Instant::now(),
+                            hls: Arc::new(hls),
+                            head,
+                        },
+                    );
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_ref() else {
+            return;
+        };
+        if now.failed {
+            self.start_current(cx);
+        } else if self.status.ended {
+            self.audio.seek(0);
+        } else if self.status.playing {
+            self.audio.pause();
+            self.status.playing = false;
+            cx.notify();
+        } else {
+            self.audio.resume();
+            self.status.playing = self.status.loaded;
+            cx.notify();
+        }
+    }
+
+    fn next(&mut self, cx: &mut Context<Self>) {
+        self.advance(self.repeat != Repeat::Off, cx);
+    }
+
+    fn advance(&mut self, wrap: bool, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_mut() else {
+            return;
+        };
+        if now.index + 1 < now.queue.len() {
+            now.index += 1;
+            self.start_current(cx);
+        } else if wrap && !now.queue.is_empty() {
+            now.index = 0;
+            self.start_current(cx);
+        }
+    }
+
+    fn finished(&mut self, cx: &mut Context<Self>) {
+        match self.repeat {
+            Repeat::One => self.audio.seek(0),
+            Repeat::All => self.advance(true, cx),
+            Repeat::Off => self.advance(false, cx),
+        }
+    }
+
+    fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        self.shuffle = !self.shuffle;
+        if let Some(now) = self.now.as_mut()
+            && let Some(current) = now.queue.get(now.index).map(|item| item.id.clone())
+        {
+            let position = now
+                .original
+                .iter()
+                .position(|item| item.id == current)
+                .unwrap_or(0);
+            (now.queue, now.index) = if self.shuffle {
+                shuffled(&now.original, position)
+            } else {
+                (now.original.clone(), position)
+            };
+        }
+        cx.notify();
+    }
+
+    fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        self.repeat = match self.repeat {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        };
+        cx.notify();
+    }
+
+    fn current_track(&self) -> Option<u64> {
+        self.now
+            .as_ref()
+            .and_then(|now| now.queue.get(now.index))
+            .and_then(|item| item.track_id)
+    }
+
+    fn liked(&self) -> bool {
+        self.current_track()
+            .is_some_and(|track| self.library.liked.contains(&track))
+    }
+
+    fn toggle_like(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(track) = self.current_track() {
+            self.toggle_like_for(track, window, cx);
+        }
+    }
+
+    fn toggle_like_for(&mut self, track: u64, window: &Window, cx: &mut Context<Self>) {
+        let Some(user) = self.library.user_id else {
+            self.sign_in(window, cx);
+            return;
+        };
+        let liked = !self.library.liked.contains(&track);
+        self.send_like(user, track, liked, window.bounds(), cx);
+    }
+
+    fn send_like(
+        &mut self,
+        user: u64,
+        track: u64,
+        liked: bool,
+        parent: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if liked {
+            self.library.liked.insert(track);
+        } else {
+            self.library.liked.remove(&track);
+        }
+        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.set_like(user, track, liked) })
+                .await;
+            if let Err(error) = result {
+                this.update(cx, |this, cx| {
+                    if liked {
+                        this.library.liked.remove(&track);
+                    } else {
+                        this.library.liked.insert(track);
+                    }
+                    if let ApiError::Captcha(url) = error {
+                        this.pending = Some((Pending::Like(user, track, liked), parent));
+                        this.show_captcha(url, parent, cx);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn show_captcha(&mut self, url: String, parent: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if let Some(handle) = self.captcha_window.take() {
+            handle
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        }
+        let task = captcha::open(cx.weak_entity(), url, parent, cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = task.await {
+                this.update(cx, |this, _| this.captcha_window = Some(handle.into()))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn captcha_solved(&mut self, cookie: String, cx: &mut Context<Self>) {
+        self.captcha_window = None;
+        self.session.set_cookie(cookie, true);
+        match self.pending.take() {
+            Some((Pending::Like(user, track, liked), parent)) => {
+                self.send_like(user, track, liked, parent, cx)
+            }
+            Some((Pending::Comment(track, body, at), parent)) => {
+                self.send_comment(track, body, at, parent, cx)
+            }
+            Some((Pending::Follow(user, follow), parent)) => {
+                self.send_follow(user, follow, parent, cx)
+            }
+            None => {}
+        }
+    }
+
+    fn previous(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_mut() else {
+            return;
+        };
+        if self.status.position_ms > RESTART_THRESHOLD_MS || now.index == 0 {
+            self.audio.seek(0);
+        } else {
+            now.index -= 1;
+            self.start_current(cx);
+        }
+    }
+
+    fn seek(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        if self.status.duration_ms > 0 {
+            let target = (self.status.duration_ms as f32 * ratio) as u64;
+            self.status.position_ms = target;
+            self.audio.seek(target);
+            cx.notify();
+        }
+    }
+
+    fn watch_audio(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STATUS_POLL).await;
+                let alive = this.update(cx, |this, cx| {
+                    this.poll_tray(cx);
+                    this.sync_discord();
+                    let status = this.audio.status();
+                    if status == this.status {
+                        return;
+                    }
+                    let finished = status.ended && !this.status.ended;
+                    let failed = status.failed && !this.status.failed;
+                    this.status = status;
+                    if let Some(now) = this.now.as_mut()
+                        && failed
+                    {
+                        now.failed = true;
+                    }
+                    if finished {
+                        this.finished(cx);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn signed_in_now(&self) -> bool {
+        self.session.signed_in()
+    }
+
+    fn sign_in(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.sign_in_window
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        let task = sign_in::open(cx.weak_entity(), window.bounds(), cx);
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = task.await {
+                this.update(cx, |this, _| this.sign_in_window = Some(handle.into()))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn signed_in(&mut self, token: String, cx: &mut Context<Self>) {
+        token::save(&token);
+        self.sign_in_window = None;
+        self.session = Arc::new(Session::new(Some(token)));
+        self.load(cx);
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        token::forget();
+        self.session = Arc::new(Session::new(None));
+        self.page = Page::Home;
+        self.history.clear();
+        self.likes_view = None;
+        self.notifications.clear();
+        self.load(cx);
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.state = State::Loading;
+        cx.notify();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.library() })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(library) => {
+                    this.library = library;
+                    this.state = State::Ready;
+                    this.fetch_images(cx);
+                    this.fetch_waves(cx);
+                    let feed = this.library.feed.clone();
+                    this.request_sets(&feed, cx);
+                    this.load_notifications(cx);
+                    if this.settings.general.check_updates_on_startup
+                        && this.requested.insert("update-check".to_owned())
+                    {
+                        this.check_update(true, cx);
+                    }
+                    cx.notify();
+                }
+                Err(ApiError::Unauthorized) => this.sign_out(cx),
+                Err(_) => {
+                    this.state = State::Failed;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn fetch_images(&mut self, cx: &mut Context<Self>) {
+        let library = &self.library;
+        let candidates: Vec<String> = library
+            .avatar
+            .iter()
+            .cloned()
+            .chain(
+                library
+                    .shelves
+                    .iter()
+                    .flat_map(|shelf| &shelf.items)
+                    .chain(&library.feed)
+                    .filter_map(|item| item.artwork.clone()),
+            )
+            .collect();
+        self.request_images(candidates, cx);
+    }
+
+    fn request_images(&mut self, candidates: Vec<String>, cx: &mut Context<Self>) {
+        let urls: Vec<String> = candidates
+            .into_iter()
+            .filter(|url| self.requested.insert(url.clone()))
+            .collect();
+        let scale = self.scale;
+        for worker in 0..IMAGE_WORKERS {
+            let batch: Vec<String> = urls
+                .iter()
+                .skip(worker)
+                .step_by(IMAGE_WORKERS)
+                .cloned()
+                .collect();
+            if batch.is_empty() {
+                continue;
+            }
+            cx.spawn(async move |this, cx| {
+                for url in batch {
+                    let fetch_url = url.clone();
+                    let thumbs = cx
+                        .background_executor()
+                        .spawn(async move {
+                            api::image(&fetch_url).and_then(|(_, bytes)| thumb::make(&bytes, scale))
+                        })
+                        .await;
+                    let Some(thumbs) = thumbs else {
+                        let failed = url.clone();
+                        let alive = this.update(cx, |this, cx| this.image_failed(failed, cx));
+                        if alive.is_err() {
+                            return;
+                        }
+                        continue;
+                    };
+                    let alive = this.update(cx, |this, cx| {
+                        this.image_failures.remove(&url);
+                        thumbs.used.set(this.frame);
+                        this.images.insert(url, thumbs);
+                        this.evict_images();
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn image_failed(&mut self, url: String, cx: &mut Context<Self>) {
+        let attempts = self.image_failures.entry(url.clone()).or_insert(0);
+        *attempts += 1;
+        if *attempts > 3 {
+            return;
+        }
+        let delay = Duration::from_secs(3 * u64::from(*attempts));
+        if self.image_failures.len() > 512 {
+            self.image_failures.retain(|_, attempts| *attempts <= 3);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                this.requested.remove(&url);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn evict_images(&mut self) {
+        if self.images.len() <= IMAGE_CAP {
+            return;
+        }
+        let recent = self.frame.saturating_sub(2);
+        let mut idle: Vec<(u64, String)> = self
+            .images
+            .iter()
+            .filter(|(_, thumbs)| thumbs.used.get() < recent)
+            .map(|(url, thumbs)| (thumbs.used.get(), url.clone()))
+            .collect();
+        idle.sort_unstable();
+        let excess = self.images.len() - IMAGE_CAP * 4 / 5;
+        for (_, url) in idle.into_iter().take(excess) {
+            self.images.remove(&url);
+            self.requested.remove(&url);
+        }
+    }
+
+    fn fetch_waves(&mut self, cx: &mut Context<Self>) {
+        let urls = self
+            .library
+            .feed
+            .iter()
+            .filter_map(|item| item.waveform.clone())
+            .collect();
+        self.request_waves(urls, cx);
+    }
+
+    fn request_waves(&mut self, candidates: Vec<String>, cx: &mut Context<Self>) {
+        let urls: Vec<String> = candidates
+            .into_iter()
+            .filter(|url| self.requested.insert(url.clone()))
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for url in urls {
+                let fetch_url = url.clone();
+                let wave = cx
+                    .background_executor()
+                    .spawn(async move { api::waveform(&fetch_url) })
+                    .await;
+                let Some(wave) = wave else {
+                    continue;
+                };
+                let alive = this.update(cx, |this, cx| {
+                    this.waves.insert(url, Arc::new(wave));
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn wave(&self, url: Option<&String>) -> Option<Arc<Vec<f32>>> {
+        url.and_then(|url| self.waves.get(url)).cloned()
+    }
+
+    fn copy_link(&mut self, track: u64, link: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+        self.copied = Some(track);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_TIME).await;
+            this.update(cx, |this, cx| {
+                if this.copied == Some(track) {
+                    this.copied = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn copy_title(&mut self, title: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(title));
+        self.title_copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_TIME).await;
+            this.update(cx, |this, cx| {
+                this.title_copied = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_notifications(&mut self, cx: &mut Context<Self>) {
+        if self.notices_loading || self.library.user_id.is_none() {
+            return;
+        }
+        self.notices_loading = true;
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let list = cx
+                .background_executor()
+                .spawn(async move { session.notifications(NOTICES) })
+                .await;
+            this.update(cx, |this, cx| {
+                let images = list
+                    .iter()
+                    .flat_map(|notice| {
+                        [
+                            notice.user.avatar.clone(),
+                            notice.item.as_ref().and_then(|item| item.artwork.clone()),
+                        ]
+                    })
+                    .flatten()
+                    .collect();
+                this.notices_loading = false;
+                if !list.is_empty() {
+                    this.notifications = list;
+                }
+                this.request_images(images, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_notices(&mut self, cx: &mut Context<Self>) {
+        if self.notice_popup {
+            self.close_notices(cx);
+            return;
+        }
+        self.notice_popup = true;
+        self.fades.jump("notice-popup", 0.);
+        self.fades.tween("notice-popup", 1., PAGE_FADE, 0.);
+        self.load_notifications(cx);
+        cx.notify();
+    }
+
+    fn close_notices(&mut self, cx: &mut Context<Self>) {
+        self.notice_popup = false;
+        cx.notify();
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        cx.background_spawn(async move { crate::settings::save_latest(settings) })
+            .detach();
+        let previous = std::mem::replace(&mut self.applied, self.settings.clone());
+        crate::settings::apply(&self.settings);
+        let now = &self.settings;
+        if let Some(hwnd) = self.hwnd {
+            if previous.app_icon != now.app_icon {
+                crate::native::set_icon(hwnd, now.app_icon);
+            }
+            if previous.general.streamer_mode != now.general.streamer_mode {
+                crate::native::protect(hwnd, now.general.streamer_mode);
+            }
+        }
+        if !now.general.close_to_tray {
+            self.tray = None;
+        } else if self.tray.is_none() {
+            self.tray = crate::tray::Tray::new(now);
+        } else if (previous.app_icon != now.app_icon
+            || previous.general.streamer_mode != now.general.streamer_mode
+            || previous.general.language != now.general.language)
+            && let Some(tray) = self.tray.as_mut()
+        {
+            tray.refresh(now);
+        }
+        if !now.discord.enabled {
+            self.discord.set(None);
+        }
+        cx.notify();
+    }
+
+    fn apply_settings(&mut self) {
+        crate::settings::apply(&self.settings);
+        if let Some(hwnd) = self.hwnd {
+            crate::native::set_icon(hwnd, self.settings.app_icon);
+            crate::native::protect(hwnd, self.settings.general.streamer_mode);
+        }
+        if self.settings.general.close_to_tray {
+            match self.tray.as_mut() {
+                Some(tray) => tray.refresh(&self.settings),
+                None => self.tray = crate::tray::Tray::new(&self.settings),
+            }
+        } else {
+            self.tray = None;
+        }
+        if !self.settings.discord.enabled {
+            self.discord.set(None);
+        }
+    }
+
+    fn settings_go(&mut self, screen: settings::Screen, cx: &mut Context<Self>) {
+        if self.settings_screen != screen {
+            settings::animate(self);
+            self.settings_screen = screen;
+            self.settings_scroll.reset();
+        }
+        cx.notify();
+    }
+
+    fn sync_inputs(&mut self, cx: &mut Context<Self>) {
+        let details = self.rpc_details.read(cx).text();
+        let state = self.rpc_state.read(cx).text();
+        if details != self.settings.discord.details || state != self.settings.discord.state {
+            self.settings.discord.details = details.to_owned();
+            self.settings.discord.state = state.to_owned();
+            self.applied.discord = self.settings.discord.clone();
+            let settings = self.settings.clone();
+            cx.background_spawn(async move { crate::settings::save_latest(settings) })
+                .detach();
+        }
+        let query = self.likes_filter.read(cx).text();
+        if query != self.likes_query {
+            self.likes_query = query.to_owned();
+        }
+        let russian = crate::i18n::ru();
+        if self.placeholders == Some(russian) {
+            return;
+        }
+        self.placeholders = Some(russian);
+        self.search_input.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::tr("Search"))
+        });
+        self.comment.input.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::tr("Write a comment"))
+        });
+        self.likes_filter.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::tr("Find in likes"))
+        });
+    }
+
+    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if !self.settings_open {
+            self.settings_screen = settings::Screen::Main;
+        }
+        cx.notify();
+    }
+
+    fn poll_tray(&mut self, cx: &mut Context<Self>) {
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        for action in tray.poll() {
+            match action {
+                crate::tray::Action::Show => {
+                    if let Some(hwnd) = self.hwnd {
+                        crate::native::show(hwnd);
+                    }
+                }
+                crate::tray::Action::Settings => {
+                    if let Some(hwnd) = self.hwnd {
+                        crate::native::show(hwnd);
+                    }
+                    self.settings_open = true;
+                    cx.notify();
+                }
+                crate::tray::Action::Streamer => {
+                    self.settings.general.streamer_mode = !self.settings.general.streamer_mode;
+                    self.save_settings(cx);
+                }
+                crate::tray::Action::Quit => cx.quit(),
+            }
+        }
+    }
+
+    fn sync_discord(&mut self) {
+        let track = self
+            .now
+            .as_ref()
+            .and_then(|now| now.queue.get(now.index))
+            .cloned();
+        let duration = if self.status.duration_ms > 0 {
+            self.status.duration_ms
+        } else {
+            track.as_ref().map_or(0, |track| track.duration_ms)
+        };
+        let presence = track.and_then(|track| {
+            crate::discord::build(
+                &self.settings.discord,
+                &track,
+                self.status.playing,
+                self.status.position_ms,
+                duration,
+            )
+        });
+        self.discord.set(presence);
+    }
+
+    fn update_action(&mut self, cx: &mut Context<Self>) {
+        match std::mem::replace(&mut self.updating, Updating::Idle) {
+            Updating::Available(update) => self.install_update(update, cx),
+            state @ (Updating::Checking | Updating::Installing) => self.updating = state,
+            _ => self.check_update(false, cx),
+        }
+        cx.notify();
+    }
+
+    fn check_update(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        self.updating = Updating::Checking;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::update::check() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.updating = match result {
+                    Ok(Some(update)) => Updating::Available(update),
+                    Ok(None) if quiet => Updating::Idle,
+                    Ok(None) => Updating::Latest,
+                    Err(_) if quiet => Updating::Idle,
+                    Err(_) => Updating::Failed,
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn install_update(&mut self, update: crate::update::Update, cx: &mut Context<Self>) {
+        self.updating = Updating::Installing;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = crate::update::download(&update)?;
+                    crate::update::run(&path)
+                })
+                .await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(_) => {
+                    this.updating = Updating::Failed;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_feed_side(&mut self, cx: &mut Context<Self>) {
+        self.feed_side = !self.feed_side;
+        cx.notify();
+    }
+
+    fn wide(&self) -> bool {
+        self.viewport >= SIDE_MIN
+    }
+
+    fn focus_comment(&mut self, track: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.user_id.is_none() {
+            self.sign_in(window, cx);
+            return;
+        }
+        if self.comment.track != Some(track) {
+            self.comment.track = Some(track);
+            self.comment.reply_at = None;
+            self.comment.input.update(cx, |input, cx| input.clear(cx));
+        }
+        let focus = self.comment.input.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn start_wave_scrub(&mut self, scrub: WaveScrub, cx: &mut Context<Self>) {
+        self.wave_scrub = Some(scrub);
+        cx.notify();
+    }
+
+    fn wave_scrub_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if let Some(scrub) = self.wave_scrub.as_mut()
+            && let Some(ratio) = feed::ratio_in(scrub.bounds, x)
+        {
+            scrub.ratio = ratio;
+            cx.notify();
+        }
+    }
+
+    fn finish_wave_scrub(&mut self, cx: &mut Context<Self>) {
+        let Some(scrub) = self.wave_scrub.take() else {
+            return;
+        };
+        if scrub.current {
+            self.seek(scrub.ratio, cx);
+        } else {
+            self.play_list_at(scrub.list, scrub.index, scrub.ratio, cx);
+        }
+        cx.notify();
+    }
+
+    fn outside_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field_hovered.get() {
+            return;
+        }
+        window.blur(cx);
+        if self.comment.track.is_some() && self.comment.input.read(cx).text().is_empty() {
+            self.comment.track = None;
+        }
+        cx.notify();
+    }
+
+    fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        if self.comment.input.read(cx).text().is_empty() {
+            self.comment.track = None;
+            self.comment.reply_at = None;
+        }
+        cx.notify();
+    }
+
+    fn submit_comment(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(track) = self.comment.track else {
+            return;
+        };
+        let body = self.comment.input.read(cx).text().trim().to_owned();
+        if body.is_empty() || self.comment.sending {
+            return;
+        }
+        let reply = self
+            .comment
+            .reply_at
+            .take()
+            .filter(|_| body.starts_with('@'));
+        let at = if let Some(at) = reply {
+            at
+        } else if self.current_track() == Some(track) {
+            self.status.position_ms
+        } else {
+            0
+        };
+        self.send_comment(track, body, at, window.bounds(), cx);
+    }
+
+    fn send_comment(
+        &mut self,
+        track: u64,
+        body: String,
+        at: u64,
+        parent: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.comment.sending = true;
+        cx.notify();
+        let session = self.session.clone();
+        let text = body.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.post_comment(track, &text, at) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.comment.sending = false;
+                match result {
+                    Ok(()) => {
+                        if this.comment.track == Some(track) {
+                            this.comment.input.update(cx, |input, cx| input.clear(cx));
+                        }
+                        for item in &mut this.library.feed {
+                            if item.track_id == Some(track) {
+                                item.comments = Some(item.comments.unwrap_or(0) + 1);
+                            }
+                        }
+                        if let Some(detail) = this
+                            .track_view
+                            .as_mut()
+                            .and_then(|view| view.detail.as_mut())
+                            .filter(|detail| detail.item.track_id == Some(track))
+                        {
+                            detail.item.comments = Some(detail.item.comments.unwrap_or(0) + 1);
+                        }
+                        this.reload_comments(track, cx);
+                    }
+                    Err(ApiError::Captcha(url)) => {
+                        this.pending = Some((Pending::Comment(track, body, at), parent));
+                        this.show_captcha(url, parent, cx);
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn page_content(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
+        match (self.state, page) {
+            (State::Failed, _) => connect::failed(&self.fades, cx).into_any_element(),
+            (_, Page::Feed) if !self.signed_in_now() => {
+                connect::sign_in_prompt(&self.fades, cx).into_any_element()
+            }
+            (State::Loading, Page::Home) => home::placeholder().into_any_element(),
+            (State::Loading, Page::Feed) => feed::placeholder().into_any_element(),
+            (_, Page::Likes) if !self.signed_in_now() => {
+                connect::sign_in_prompt(&self.fades, cx).into_any_element()
+            }
+            (_, Page::Likes) => pages::likes(self, cx).into_any_element(),
+            (State::Ready, Page::Home) => home::render(self, cx).into_any_element(),
+            (State::Ready, Page::Feed) => feed::render(self, cx).into_any_element(),
+            (_, Page::Track(_)) => pages::track(self, cx).into_any_element(),
+            (_, Page::User(_)) => pages::user(self, cx).into_any_element(),
+            (_, Page::Search) => pages::search(self, cx).into_any_element(),
+            (_, Page::Playlist(_)) => pages::playlist(self, cx).into_any_element(),
+            (_, Page::People(..)) => pages::people(self, cx).into_any_element(),
+            (_, Page::History) => pages::history(self, cx).into_any_element(),
+            (_, Page::Notifications) => notices::page(self, cx).into_any_element(),
+        }
+    }
+
+    fn image(&self, url: Option<&String>, size: f32) -> Option<Arc<RenderImage>> {
+        let url = url?;
+        match self.images.get(url) {
+            Some(thumbs) => {
+                thumbs.used.set(self.frame);
+                Some(thumbs.pick(size))
+            }
+            None => {
+                if !self.requested.contains(url) {
+                    self.wanted.borrow_mut().push(url.clone());
+                }
+                None
+            }
+        }
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.scale = window.scale_factor();
+        self.frame += 1;
+        let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
+        if !wanted.is_empty() {
+            self.request_images(wanted, cx);
+        }
+        self.more_likes_if_near_end(cx);
+        self.more_user_if_near_end(cx);
+        if self.ambient_live.replace(false) && !self.ambient_tick && window.is_window_active() {
+            self.ambient_tick = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(AMBIENT_FRAME).await;
+                this.update(cx, |this, cx| {
+                    this.ambient_tick = false;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let shown = self.fades.value_or(PAGE, 1.).clamp(0., 1.);
+        let width = f32::from(window.viewport_size().width);
+        self.viewport = width;
+        self.sync_inputs(cx);
+        let target = if self.settings_open { 1. } else { 0. };
+        self.fades
+            .glide("settings-open", target, Duration::from_millis(380), target);
+        let panel = self.fades.value_or("settings-open", target);
+        self.viewport_h = f32::from(window.viewport_size().height);
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .opacity(shown)
+            .mt(px((1. - shown) * PAGE_SHIFT))
+            .child(self.page_content(self.page, cx));
+        let account = top_bar::Account {
+            user_id: self.library.user_id,
+            signed_in: self.signed_in_now(),
+            avatar: self.image(self.library.avatar.as_ref(), 32.),
+        };
+        div()
+            .size_full()
+            .relative()
+            .bg(theme::bg())
+            .text_color(theme::fg())
+            .font_family(theme::FONT)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .child(outside_clicks(cx))
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.back(cx)),
+            )
+            .child(
+                div().absolute().inset_0().flex().child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(content)
+                        .when(self.state == State::Ready, |el| {
+                            el.child(match self.page {
+                                Page::Home => self.home_scroll.driver(),
+                                Page::Feed => self.feed_scroll.driver(),
+                                _ => self.detail_scroll.driver(),
+                            })
+                        }),
+                ),
+            )
+            .child(vignette(180.).top_0().left_0().right_0().h(px(112.)))
+            .child(vignette(0.).bottom_0().left_0().right_0().h(px(96.)))
+            .child(vignette(90.).top_0().bottom_0().left_0().w(px(16.)))
+            .child(vignette(270.).top_0().bottom_0().right_0().w(px(16.)))
+            .child(self.fades.driver())
+            .children(player::render(self, cx))
+            .when(panel > 0.01, |el| {
+                el.child(settings::overlay(self, panel, cx))
+            })
+            .child(top_bar::render(self, account, window, cx))
+            .children(notices::popup(self, cx))
+    }
+}
+
+fn joined<T: Default>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle.join().unwrap_or_default()
+}
+
+fn outside_clicks(cx: &mut Context<Root>) -> impl IntoElement {
+    let this = cx.entity().downgrade();
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let this = this.clone();
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Capture || event.button != gpui::MouseButton::Left
+                {
+                    return;
+                }
+                let _ = this.update(cx, |this, cx| this.outside_click(window, cx));
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn vignette(angle: f32) -> gpui::Div {
+    div().absolute().bg(gpui::linear_gradient(
+        angle,
+        gpui::linear_color_stop(theme::shade(0.92), 0.),
+        gpui::linear_color_stop(theme::shade(0.), 1.),
+    ))
+}
+
+pub fn skeleton(width: f32, height: f32) -> impl IntoElement {
+    div()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(height / 2.))
+        .bg(theme::glass())
+}
+
+pub fn artwork(image: Option<Arc<RenderImage>>, size: f32, radius: f32) -> AnyElement {
+    match image {
+        Some(image) => img(image)
+            .flex_none()
+            .size(px(size))
+            .rounded(px(radius))
+            .into_any_element(),
+        None => div()
+            .flex_none()
+            .size(px(size))
+            .rounded(px(radius))
+            .bg(theme::card())
+            .into_any_element(),
+    }
+}
+
+pub fn ago(iso: &str) -> String {
+    let Some(then) = timestamp(iso) else {
+        return String::new();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let seconds = (now - then).max(0);
+    let (value, unit) = match seconds {
+        0..60 => return crate::i18n::tr("just now").to_owned(),
+        60..3_600 => (seconds / 60, "minute"),
+        3_600..86_400 => (seconds / 3_600, "hour"),
+        86_400..2_592_000 => (seconds / 86_400, "day"),
+        2_592_000..31_536_000 => (seconds / 2_592_000, "month"),
+        _ => (seconds / 31_536_000, "year"),
+    };
+    if crate::settings::russian() {
+        let forms = match unit {
+            "minute" => ["минуту", "минуты", "минут"],
+            "hour" => ["час", "часа", "часов"],
+            "day" => ["день", "дня", "дней"],
+            "month" => ["месяц", "месяца", "месяцев"],
+            _ => ["год", "года", "лет"],
+        };
+        let form = match (value % 10, value % 100) {
+            (1, tail) if tail != 11 => forms[0],
+            (2..=4, tail) if !(12..=14).contains(&tail) => forms[1],
+            _ => forms[2],
+        };
+        return format!("{value} {form} назад");
+    }
+    let plural = if value == 1 { "" } else { "s" };
+    format!("{value} {unit}{plural} ago")
+}
+
+fn timestamp(iso: &str) -> Option<i64> {
+    let part = |range: std::ops::Range<usize>| iso.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (part(0..4)?, part(5..7)?, part(8..10)?);
+    let (hour, minute, second) = (
+        part(11..13).unwrap_or(0),
+        part(14..16).unwrap_or(0),
+        part(17..19).unwrap_or(0),
+    );
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = shifted.div_euclid(400);
+    let year_of_era = shifted - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+pub fn duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+pub fn heading(text: impl Into<gpui::SharedString>) -> impl IntoElement {
+    div()
+        .text_size(px(24.))
+        .line_height(px(32.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .child(text.into())
+}
+
+fn shuffled(items: &[Item], keep: usize) -> (Vec<Item>, usize) {
+    let mut rest: Vec<Item> = items
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != keep)
+        .map(|(_, item)| item.clone())
+        .collect();
+    let seed = RandomState::new();
+    for index in (1..rest.len()).rev() {
+        let pick = (seed.hash_one(index) % (index as u64 + 1)) as usize;
+        rest.swap(index, pick);
+    }
+    let mut queue = Vec::with_capacity(items.len());
+    queue.extend(items.get(keep).cloned());
+    queue.extend(rest);
+    (queue, 0)
+}
+
+const BLUR: f32 = 48.;
+const SATURATION: f32 = 1.6;
+
+pub fn glass(radius: f32, hover: f32) -> impl IntoElement {
+    let tint = div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .bg(theme::mix(theme::player(), theme::player_hover(), hover));
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    window.paint_backdrop(
+                        bounds,
+                        gpui::Corners::all(px(radius)),
+                        px(BLUR),
+                        SATURATION,
+                    )
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(tint)
+}

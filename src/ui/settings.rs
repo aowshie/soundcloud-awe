@@ -1,0 +1,1285 @@
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, SharedString, div, img, prelude::*, px, svg,
+};
+
+use super::{Root, Updating, artwork, glass, switch};
+use crate::i18n::ru;
+use crate::settings::{
+    AppIcon, Buttons, Dock, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
+};
+use crate::theme;
+
+const WIDTH: f32 = 352.;
+const TRACK: f32 = 36.;
+const KNOB: f32 = 16.;
+const ICON: f32 = 20.;
+const INSET: f32 = 10.;
+const ROW: f32 = 46.;
+const PILL: f32 = 12.;
+const SLIDE: Duration = Duration::from_millis(320);
+pub const ICONS: [AppIcon; 4] = [AppIcon::One, AppIcon::Two, AppIcon::Three, AppIcon::Four];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Main,
+    Discord,
+    AppIcon,
+}
+
+fn tr(en: &'static str, ru_text: &'static str) -> &'static str {
+    if ru() { ru_text } else { en }
+}
+
+pub fn icon_bytes(icon: AppIcon) -> &'static [u8] {
+    match icon {
+        AppIcon::One => include_bytes!("../../assets/appicons/1.png"),
+        AppIcon::Two => include_bytes!("../../assets/appicons/2.png"),
+        AppIcon::Three => include_bytes!("../../assets/appicons/3.png"),
+        AppIcon::Four => include_bytes!("../../assets/appicons/4.png"),
+    }
+}
+
+fn icon_index(icon: AppIcon) -> usize {
+    ICONS.iter().position(|item| *item == icon).unwrap_or(0)
+}
+
+fn glyph(path: &'static str) -> gpui::Svg {
+    svg()
+        .path(path)
+        .flex_none()
+        .size(px(ICON))
+        .text_color(theme::fg_2())
+}
+
+fn toggle(
+    id: &'static str,
+    on: bool,
+    root: &Root,
+    cx: &mut Context<Root>,
+    change: fn(&mut Settings, bool),
+) -> AnyElement {
+    let target = if on { 1. } else { 0. };
+    let key = format!("{id}-on");
+    let fill_key = format!("{id}-fill");
+    root.fades
+        .glide(key.clone(), target, Duration::from_millis(260), target);
+    root.fades
+        .tween(fill_key.clone(), target, Duration::from_millis(320), target);
+    let value = root.fades.value_or(&key, target);
+    let fill = root.fades.value_or(&fill_key, target);
+    let pressed = root.fades.pressed(id);
+    let stretch = 3. * pressed;
+    let travel = TRACK - KNOB - 4.;
+    root.fades
+        .pressable(div().id(id), id)
+        .flex_none()
+        .relative()
+        .w(px(TRACK))
+        .h(px(KNOB + 4.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(theme::mix(theme::glass_hover(), theme::accent(), fill))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            change(&mut this.settings, !on);
+            this.save_settings(cx);
+        }))
+        .child(
+            div()
+                .absolute()
+                .top(px(2.))
+                .left(px(2. + travel * value - stretch * value))
+                .w(px(KNOB + stretch))
+                .h(px(KNOB))
+                .rounded_full()
+                .bg(theme::mix(
+                    gpui::rgb(0xffffff),
+                    theme::on_accent(),
+                    if theme::is_light() { 0. } else { fill },
+                ))
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.16),
+                    offset: gpui::point(px(0.), px(1.)),
+                    blur_radius: px(2.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }]),
+        )
+        .into_any_element()
+}
+
+fn choice<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: &[(T, &'static str)],
+    active: T,
+    root: &Root,
+    cx: &mut Context<Root>,
+    change: fn(&mut Settings, T),
+) -> AnyElement {
+    let choices = options
+        .iter()
+        .map(|&(value, label)| switch::Choice {
+            label: label.into(),
+            icon: None,
+            active: value == active,
+            on_click: Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                change(&mut this.settings, value);
+                this.save_settings(cx);
+            })),
+        })
+        .collect();
+    div()
+        .relative()
+        .flex_none()
+        .p(px(3.))
+        .rounded_full()
+        .child(glass(16., 0.))
+        .child(switch::render(id, 13., choices, root, cx))
+        .into_any_element()
+}
+
+fn name(text: &'static str) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .text_size(px(15.))
+        .line_height(px(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+}
+
+fn row(icon: &'static str, title: &'static str, control: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(12.))
+        .min_h(px(ROW))
+        .px(px(INSET))
+        .py(px(6.))
+        .child(glyph(icon))
+        .child(name(title))
+        .child(div().ml_auto().child(control))
+        .into_any_element()
+}
+
+fn stacked(title: &'static str, control: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(8.))
+        .px(px(INSET))
+        .pt(px(6.))
+        .pb(px(10.))
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg_2())
+                .child(title),
+        )
+        .child(control)
+        .into_any_element()
+}
+
+fn nav_row(
+    id: &'static str,
+    (icon, title): (&'static str, &'static str),
+    value: AnyElement,
+    screen: Screen,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let hover = root.fades.value(id);
+    root.fades
+        .pressable(div().id(id), id)
+        .rounded(px(PILL))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .min_h(px(ROW))
+        .px(px(INSET))
+        .py(px(6.))
+        .cursor_pointer()
+        .opacity(root.fades.dim(id))
+        .on_hover(root.fades.hover(id))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.settings_go(screen, cx)))
+        .child(glyph(icon).text_color(theme::mix(theme::fg_2(), theme::fg(), hover)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(15.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::mix(
+                    theme::fade(theme::fg(), 0.85),
+                    theme::fg(),
+                    hover,
+                ))
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(14.))
+                .text_color(theme::mix(theme::fg_3(), theme::fg_2(), hover))
+                .child(value),
+        )
+        .child(
+            svg()
+                .path("icons/chevron_right.svg")
+                .size(px(14.))
+                .flex_none()
+                .text_color(theme::mix(theme::fg_3(), theme::fg(), hover)),
+        )
+        .into_any_element()
+}
+
+fn section(
+    title: Option<&'static str>,
+    lines: bool,
+    rows: Vec<AnyElement>,
+    foot: Option<&'static str>,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    let closed = title.is_some_and(|title| root.settings_closed.contains(title));
+    let open_key = format!("section-open-{}", title.unwrap_or(""));
+    let open_target = if closed { 0. } else { 1. };
+    root.fades
+        .glide(open_key.clone(), open_target, Duration::from_millis(260), open_target);
+    let open = root.fades.value_or(&open_key, open_target);
+    let count = rows.len();
+    let rows: Vec<AnyElement> = rows
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, row)| {
+            let line = (lines && index + 1 < count).then(divider);
+            std::iter::once(row).chain(line)
+        })
+        .collect();
+    let header = title.map(|title| {
+        let id = SharedString::from(format!("section-{title}"));
+        let hover = root.fades.value(&id);
+        let target = if closed { 0. } else { 1. };
+        let turn_key = format!("section-turn-{title}");
+        root.fades
+            .glide(turn_key.clone(), target, Duration::from_millis(220), target);
+        let turn = root.fades.value_or(&turn_key, target);
+        root.fades
+            .pressable(div().id(id.clone()), &id)
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(30.))
+            .px(px(INSET))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::mix(theme::fg_3(), theme::fg_2(), hover))
+            .on_hover(root.fades.hover(id))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.settings_closed.remove(title) {
+                    this.settings_closed.insert(title);
+                }
+                cx.notify();
+            }))
+            .child(title)
+            .child(
+                svg()
+                    .path("icons/chevron_right.svg")
+                    .size(px(13.))
+                    .text_color(theme::mix(theme::fg_3(), theme::fg_2(), hover))
+                    .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                        std::f32::consts::FRAC_PI_2 * turn,
+                    ))),
+            )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .children(header)
+        .when(!closed, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .opacity(open)
+                    .mt(px(-6. * (1. - open)))
+                    .children(rows),
+            )
+            .children(foot.map(|text| {
+                div()
+                    .pt(px(6.))
+                    .px(px(INSET))
+                    .opacity(open)
+                    .text_size(px(12.5))
+                    .line_height(px(17.))
+                    .text_color(theme::fg_3())
+                    .child(text)
+            }))
+        })
+        .into_any_element()
+}
+
+fn divider() -> AnyElement {
+    div()
+        .h(px(1.))
+        .ml(px(INSET + ICON + 12.))
+        .mr(px(INSET))
+        .bg(theme::fade(theme::stroke(), 0.7))
+        .into_any_element()
+}
+
+fn large(title: &'static str) -> impl IntoElement {
+    div()
+        .px(px(INSET))
+        .pb(px(2.))
+        .font_family(DISPLAY)
+        .text_size(px(30.))
+        .line_height(px(36.))
+        .font_weight(FontWeight::BOLD)
+        .child(title)
+}
+
+fn link(
+    id: &'static str,
+    text: SharedString,
+    root: &Root,
+    action: fn(&mut Root, &mut Context<Root>),
+    accent: bool,
+    cx: &mut Context<Root>,
+) -> impl IntoElement {
+    let hover = root.fades.value(id);
+    let color = if accent {
+        theme::mix(theme::accent(), theme::fg(), hover * 0.25)
+    } else {
+        theme::fade(theme::fg_3(), 0.6 + 0.4 * hover)
+    };
+    root.fades
+        .pressable(div().id(id), id)
+        .opacity(root.fades.dim(id))
+        .text_size(px(13.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .cursor_pointer()
+        .on_hover(root.fades.hover(id))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| action(this, cx)))
+        .child(text)
+}
+
+fn icon_image(icon: AppIcon, size: f32, root: &Root) -> impl IntoElement {
+    img(root.icon_images[icon_index(icon)].clone())
+        .size(px(size))
+        .rounded(px(size * 0.22))
+        .flex_none()
+}
+
+fn back(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let id = "settings-back";
+    let hover = root.fades.value(id);
+    div().flex().child(
+        root.fades
+            .pressable(div().id(id), id)
+            .opacity(root.fades.dim(id))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .cursor_pointer()
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::mix(theme::accent(), theme::fg(), hover * 0.3))
+            .on_hover(root.fades.hover(id))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.settings_go(Screen::Main, cx)))
+            .child(
+                svg()
+                    .path("icons/back.svg")
+                    .size(px(16.))
+                    .text_color(theme::accent()),
+            )
+            .child(tr("Settings", "Настройки")),
+    )
+}
+
+fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let s = &root.settings;
+    let general = section(
+        Some(tr("General", "Основные")),
+        true,
+        vec![
+            row(
+                "icons/set_language.svg",
+                tr("Language", "Язык"),
+                choice(
+                    "set-lang",
+                    &[(Lang::En, "English"), (Lang::Ru, "Русский")],
+                    s.general.language,
+                    root,
+                    cx,
+                    |s, v| s.general.language = v,
+                ),
+            ),
+            row(
+                "icons/set_tray.svg",
+                tr("Close to tray", "Сворачивать в трей"),
+                toggle("set-tray", s.general.close_to_tray, root, cx, |s, v| {
+                    s.general.close_to_tray = v
+                }),
+            ),
+            row(
+                "icons/set_minimized.svg",
+                tr("Start minimized", "Запускать свёрнутым"),
+                toggle("set-min", s.general.start_minimized, root, cx, |s, v| {
+                    s.general.start_minimized = v
+                }),
+            ),
+            row(
+                "icons/set_refresh.svg",
+                tr(
+                    "Check for updates on startup",
+                    "Проверять обновления при запуске",
+                ),
+                toggle(
+                    "set-upd",
+                    s.general.check_updates_on_startup,
+                    root,
+                    cx,
+                    |s, v| s.general.check_updates_on_startup = v,
+                ),
+            ),
+        ],
+        None,
+        root,
+        cx,
+    );
+    let appearance = section(
+        Some(tr("Appearance", "Оформление")),
+        true,
+        vec![
+            nav_row(
+                "set-icon",
+                (
+                    "icons/set_app_icon.svg",
+                    tr("App icon", "Иконка приложения"),
+                ),
+                icon_image(s.app_icon, 24., root).into_any_element(),
+                Screen::AppIcon,
+                root,
+                cx,
+            ),
+            row(
+                "icons/set_theme.svg",
+                tr("Theme", "Тема"),
+                choice(
+                    "set-theme",
+                    &[
+                        (Theme::Light, tr("Light", "Светлая")),
+                        (Theme::Dark, tr("Dark", "Тёмная")),
+                    ],
+                    s.theme,
+                    root,
+                    cx,
+                    |s, v| s.theme = v,
+                ),
+            ),
+            row(
+                "icons/set_buttons.svg",
+                tr("Window buttons", "Кнопки окна"),
+                choice(
+                    "set-buttons",
+                    &[(Buttons::Macos, "macOS"), (Buttons::Windows, "Windows")],
+                    s.titlebar.window_buttons,
+                    root,
+                    cx,
+                    |s, v| s.titlebar.window_buttons = v,
+                ),
+            ),
+            row(
+                "icons/set_side.svg",
+                tr("Buttons position", "Расположение кнопок"),
+                choice(
+                    "set-side",
+                    &[
+                        (Side::Left, tr("Left", "Слева")),
+                        (Side::Right, tr("Right", "Справа")),
+                    ],
+                    s.titlebar.buttons_side,
+                    root,
+                    cx,
+                    |s, v| s.titlebar.buttons_side = v,
+                ),
+            ),
+            row(
+                "icons/logo.svg",
+                tr("Logo in top bar", "Лого в верхнем баре"),
+                toggle("set-logo", s.titlebar.show_logo, root, cx, |s, v| {
+                    s.titlebar.show_logo = v
+                }),
+            ),
+            row(
+                "icons/set_dock.svg",
+                tr("Dock width", "Ширина дока"),
+                choice(
+                    "set-dock",
+                    &[
+                        (Dock::Normal, tr("Normal", "Обычный")),
+                        (Dock::Wide, tr("Wide", "Широкий")),
+                    ],
+                    s.dock,
+                    root,
+                    cx,
+                    |s, v| s.dock = v,
+                ),
+            ),
+            row(
+                "icons/set_streamer.svg",
+                tr("Streamer mode", "Режим стримера"),
+                toggle("set-streamer", s.general.streamer_mode, root, cx, |s, v| {
+                    s.general.streamer_mode = v
+                }),
+            ),
+        ],
+        Some(tr(
+            "Streamer mode hides the window from screen sharing and recordings.",
+            "Режим стримера скрывает окно при демонстрации экрана и записи.",
+        )),
+        root,
+        cx,
+    );
+    let integrations = section(
+        Some(tr("Integrations", "Интеграции")),
+        true,
+        vec![nav_row(
+            "set-discord",
+            ("icons/set_discord.svg", "Discord"),
+            div()
+                .child(if s.discord.enabled {
+                    tr("On", "Вкл.")
+                } else {
+                    tr("Off", "Выкл.")
+                })
+                .into_any_element(),
+            Screen::Discord,
+            root,
+            cx,
+        )],
+        None,
+        root,
+        cx,
+    );
+    let status: Option<SharedString> = match &root.updating {
+        Updating::Checking => Some(tr("Checking\u{2026}", "Проверка\u{2026}").into()),
+        Updating::Latest => Some(tr("You're up to date", "Установлена последняя версия").into()),
+        Updating::Installing => Some(tr("Installing\u{2026}", "Установка\u{2026}").into()),
+        Updating::Failed => Some(tr("Update failed", "Ошибка обновления").into()),
+        _ => None,
+    };
+    let action: Option<SharedString> = match &root.updating {
+        Updating::Available(update) => Some(
+            format!(
+                "{} {}",
+                tr("Install update", "Установить обновление"),
+                update.version
+            )
+            .into(),
+        ),
+        Updating::Checking | Updating::Installing => None,
+        _ => Some(tr("Check for updates", "Проверить обновления").into()),
+    };
+    let footer = div()
+        .pt(px(8.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(13.))
+        .text_color(theme::fg_3())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    svg()
+                        .path("icons/logo.svg")
+                        .size(px(16.))
+                        .text_color(theme::icon_hover()),
+                )
+                .child(format!("SoundCloud \u{212e} {}", crate::update::current())),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .children(status.map(|status| div().child(status)))
+                .children(action.map(|action| {
+                    link(
+                        "set-check",
+                        action,
+                        root,
+                        |this, cx| this.update_action(cx),
+                        true,
+                        cx,
+                    )
+                })),
+        )
+        .child(link(
+            "set-author",
+            "by aowshie".into(),
+            root,
+            |_, cx| cx.open_url("https://aowshie.cc/"),
+            false,
+            cx,
+        ));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .child(large(tr("Settings", "Настройки")))
+        .child(general)
+        .child(appearance)
+        .child(integrations)
+        .child(footer)
+        .into_any_element()
+}
+
+fn icon_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let current = root.settings.app_icon;
+    let tiles = ICONS.iter().enumerate().map(|(index, &icon)| {
+        let id = SharedString::from(format!("app-icon-{index}"));
+        let hover = root.fades.value(&id);
+        let target = if icon == current { 1. } else { 0. };
+        let pick_key = format!("app-icon-pick-{index}");
+        root.fades
+            .tween(pick_key.clone(), target, Duration::from_millis(240), target);
+        let picked = root.fades.value_or(&pick_key, target);
+        root.fades
+            .pressable(div().id(id.clone()), &id)
+            .flex_none()
+            .size(px(APP_ICON))
+            .p(px(3.))
+            .rounded(px(APP_ICON * 0.27))
+            .border_2()
+            .border_color(theme::mix(
+                theme::fade(theme::fg(), 0.),
+                theme::fg(),
+                picked.max(hover * 0.25),
+            ))
+            .cursor_pointer()
+            .opacity(root.fades.dim(&id))
+            .on_hover(root.fades.hover(id.clone()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.settings.app_icon = icon;
+                this.save_settings(cx);
+            }))
+            .child(icon_image(icon, APP_ICON - 10., root))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .child(large(tr("App icon", "Иконка приложения")))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .px(px(INSET))
+                .child(div().flex().justify_between().children(tiles))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(17.))
+                        .text_color(theme::fg_3())
+                        .child(tr(
+                            "Used for the window, the taskbar and the tray.",
+                            "Используется для окна, панели задач и трея.",
+                        )),
+                ),
+        )
+        .into_any_element()
+}
+
+const APP_ICON: f32 = 70.;
+
+static PAUSED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+const TIP: f32 = 230.;
+
+fn hint(id: &'static str, text: &'static str, end: bool, root: &Root) -> AnyElement {
+    let shown = root.fades.value(id);
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .size(px(14.))
+        .rounded_full()
+        .cursor_default()
+        .bg(gpui::rgb(0x4e5058))
+        .on_hover(root.fades.hover(id))
+        .child(
+            svg()
+                .path("icons/hint.svg")
+                .size(px(14.))
+                .text_color(gpui::rgb(0xdbdee1)),
+        )
+        .when(shown > 0.01, |el| {
+            el.child(
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .bottom(px(16. + 4. * shown))
+                        .when(!end, |el| el.left(px(7. - TIP / 2.)).justify_center())
+                        .when(end, |el| el.right(px(-12.)).justify_end())
+                        .w(px(TIP))
+                        .flex()
+                        .opacity(shown)
+                        .child(
+                            div()
+                                .px(px(10.))
+                                .py(px(7.))
+                                .rounded(px(8.))
+                                .bg(gpui::rgb(0x111214))
+                                .border_1()
+                                .border_color(gpui::rgba(0xffffff14))
+                                .shadow(vec![gpui::BoxShadow {
+                                    color: gpui::hsla(0., 0., 0., 0.35),
+                                    offset: gpui::point(px(0.), px(4.)),
+                                    blur_radius: px(12.),
+                                    spread_radius: px(0.),
+                                    inset: false,
+                                }])
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .text_center()
+                                .text_color(gpui::rgb(0xdbdee1))
+                                .child(text),
+                        ),
+                )
+                .with_priority(2),
+            )
+        })
+        .into_any_element()
+}
+
+fn preview(root: &Root) -> AnyElement {
+    let track = root.now.as_ref().and_then(|now| now.queue.get(now.index));
+    let paused = !root.status.playing;
+    if let Ok(mut at) = PAUSED_AT.lock() {
+        if paused {
+            at.get_or_insert_with(std::time::Instant::now);
+        } else {
+            *at = None;
+        }
+    }
+    let duration = if root.status.duration_ms > 0 {
+        root.status.duration_ms
+    } else {
+        track.map_or(0, |track| track.duration_ms)
+    };
+    let presence = track.and_then(|track| {
+        crate::discord::build(
+            &root.settings.discord,
+            track,
+            root.status.playing,
+            root.status.position_ms,
+            duration,
+        )
+    });
+    let card = div()
+        .rounded(px(16.))
+        .overflow_hidden()
+        .bg(gpui::rgb(0x2b2d31))
+        .text_color(gpui::rgb(0xdbdee1))
+        .flex()
+        .flex_col();
+    let (Some(track), Some(presence)) = (track, presence) else {
+        return card
+            .items_center()
+            .px(px(16.))
+            .py(px(18.))
+            .text_size(px(13.))
+            .text_color(gpui::rgb(0x949ba4))
+            .child(if track.is_some() {
+                tr("Activity is hidden right now", "Сейчас статус скрыт")
+            } else {
+                tr(
+                    "Play a track to see the preview",
+                    "Включите трек, чтобы увидеть превью",
+                )
+            })
+            .into_any_element();
+    };
+    let status_line = match presence.status {
+        StatusText::Name => "SoundCloud".to_owned(),
+        StatusText::State => presence.state.clone(),
+        StatusText::Details => presence.details.clone(),
+    };
+    let note = |color: u32, size: f32| {
+        svg()
+            .path("icons/note.svg")
+            .size(px(size))
+            .flex_none()
+            .text_color(gpui::rgb(color))
+    };
+    let member = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .px(px(12.))
+        .py(px(10.))
+        .border_b_1()
+        .border_color(gpui::rgb(0x3f4147))
+        .child(
+            div()
+                .flex_none()
+                .size(px(32.))
+                .rounded_full()
+                .bg(gpui::rgb(0x4e5058)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(gpui::rgb(0xf2f3f5))
+                        .child(tr("You", "Вы")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(gpui::rgb(0xb5bac1))
+                        .child(note(0x23a55a, 12.))
+                        .child(div().min_w_0().truncate().child(status_line))
+                        .when(paused && presence.status == StatusText::State, |el| {
+                            el.child(hint(
+                                "hint-artist",
+                                tr(
+                                    "On pause the second line is the time, so it shows here instead of the artist.",
+                                    "На паузе вторая строка — время, поэтому здесь оно вместо артиста.",
+                                ),
+                                true,
+                                root,
+                            ))
+                        }),
+                ),
+        );
+    let time = |text: String| {
+        div()
+            .flex_none()
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(gpui::rgb(0xb5bac1))
+            .child(text)
+    };
+    let position = root.status.position_ms.min(duration);
+    let timer: Option<AnyElement> = match (presence.start_ms, presence.end_ms) {
+        (Some(_), Some(_)) if duration > 0 => Some(
+            div()
+                .mt(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(time(crate::discord::clock(position)))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(4.))
+                        .rounded(px(2.))
+                        .bg(gpui::rgb(0x4e5058))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded(px(2.))
+                                .w(gpui::relative(position as f32 / duration as f32))
+                                .bg(gpui::rgb(0xf2f3f5)),
+                        ),
+                )
+                .child(time(crate::discord::clock(duration)))
+                .into_any_element(),
+        ),
+        (Some(_), None) => Some(
+            div()
+                .mt(px(2.))
+                .child(time(crate::discord::clock(root.status.position_ms)))
+                .into_any_element(),
+        ),
+        _ if paused => {
+            let since = PAUSED_AT
+                .lock()
+                .ok()
+                .and_then(|at| *at)
+                .map_or(0, |at| at.elapsed().as_millis() as u64);
+            Some(
+                div()
+                    .mt(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .text_color(gpui::rgb(0x23a55a))
+                    .child(note(0x23a55a, 12.))
+                    .child(crate::discord::clock(since))
+                    .child(hint(
+                        "hint-timer",
+                        tr(
+                            "Discord draws this timer itself. The app can\u{2019}t hide it.",
+                            "Этот таймер рисует сам Discord, приложение не может его убрать.",
+                        ),
+                        false,
+                        root,
+                    ))
+                    .into_any_element(),
+            )
+        }
+        _ => None,
+    };
+    let activity = div()
+        .p(px(12.))
+        .child(
+            div()
+                .mb(px(10.))
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{} SoundCloud", tr("Listening to", "Слушает"))),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(artwork(root.image(track.artwork.as_ref(), 64.), 64., 8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(14.))
+                                .line_height(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(gpui::rgb(0xf2f3f5))
+                                .child(presence.details.clone()),
+                        )
+                        .when(!presence.state.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(17.))
+                                    .text_color(gpui::rgb(0xb5bac1))
+                                    .child(presence.state.clone()),
+                            )
+                        })
+                        .children(timer),
+                ),
+        );
+    card.child(member).child(activity).into_any_element()
+}
+
+fn discord_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let d = &root.settings.discord;
+    let mut screen = div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .child(large("Discord"))
+        .child(section(
+            None,
+            true,
+            vec![row(
+                "icons/set_discord.svg",
+                tr("Show activity", "Показывать активность"),
+                toggle("rpc-on", d.enabled, root, cx, |s, v| s.discord.enabled = v),
+            )],
+            Some(tr(
+                "Activity status in your Discord profile",
+                "Статус активности в профиле Discord",
+            )),
+            root,
+            cx,
+        ));
+    if !d.enabled {
+        return screen.into_any_element();
+    }
+    screen = screen
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .pb(px(8.))
+                        .px(px(INSET))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::fg_3())
+                        .child(tr("Preview", "Превью")),
+                )
+                .child(preview(root)),
+        )
+        .child(section(
+            Some(tr("Text", "Текст")),
+            false,
+            vec![
+                stacked(
+                    tr("First line", "Первая строка"),
+                    super::field::field("rpc-details", &root.rpc_details, None, root, cx)
+                        .w_full()
+                        .into_any_element(),
+                ),
+                stacked(
+                    tr("Second line", "Вторая строка"),
+                    super::field::field("rpc-state", &root.rpc_state, None, root, cx)
+                        .w_full()
+                        .into_any_element(),
+                ),
+            ],
+            Some(tr(
+                "Variables: {title}, {artist}.",
+                "Переменные: {title}, {artist}.",
+            )),
+            root,
+            cx,
+        ))
+        .child(section(
+            Some(tr("Display", "Отображение")),
+            false,
+            vec![
+                stacked(
+                    tr("Time", "Время"),
+                    choice(
+                        "rpc-timer",
+                        &[
+                            (Timer::Remaining, tr("Progress", "Прогресс")),
+                            (Timer::Elapsed, tr("Elapsed", "Прошло")),
+                            (Timer::Off, tr("Off", "Выкл.")),
+                        ],
+                        d.timer,
+                        root,
+                        cx,
+                        |s, v| s.discord.timer = v,
+                    ),
+                ),
+                stacked(
+                    tr("When paused", "На паузе"),
+                    choice(
+                        "rpc-pause",
+                        &[
+                            (OnPause::Show, tr("Show", "Показывать")),
+                            (OnPause::Hide, tr("Hide", "Скрывать")),
+                        ],
+                        if d.on_pause == OnPause::Keep {
+                            OnPause::Show
+                        } else {
+                            d.on_pause
+                        },
+                        root,
+                        cx,
+                        |s, v| s.discord.on_pause = v,
+                    ),
+                ),
+                stacked(
+                    tr("In member list", "В списке участников"),
+                    choice(
+                        "rpc-status",
+                        &[
+                            (StatusText::Name, tr("App", "Приложение")),
+                            (StatusText::State, tr("Artist", "Артист")),
+                            (StatusText::Details, tr("Track", "Трек")),
+                        ],
+                        d.status_text,
+                        root,
+                        cx,
+                        |s, v| s.discord.status_text = v,
+                    ),
+                ),
+            ],
+            None,
+            root,
+            cx,
+        ));
+    screen.into_any_element()
+}
+
+const NAV_TOP: f32 = 56.;
+const DISPLAY: &str = "Segoe UI Variable Display";
+const RADIUS: f32 = 8.;
+const MARGIN: f32 = 6.;
+const NAV: f32 = 40.;
+
+fn title(screen: Screen) -> &'static str {
+    match screen {
+        Screen::Main => tr("Settings", "Настройки"),
+        Screen::Discord => "Discord",
+        Screen::AppIcon => tr("App icon", "Иконка приложения"),
+    }
+}
+
+pub fn panel(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let screen = root.settings_screen;
+    let shown = root.fades.value_or("settings-screen", 1.);
+    let direction = if screen == Screen::Main { -1. } else { 1. };
+    let body = match screen {
+        Screen::Main => main_screen(root, cx),
+        Screen::Discord => discord_screen(root, cx),
+        Screen::AppIcon => icon_screen(root, cx),
+    };
+    let offset = -f32::from(root.settings_scroll.handle.offset().y);
+    let scrolled = if offset > 24. { 1. } else { 0. };
+    root.fades.glide(
+        "settings-nav",
+        scrolled,
+        Duration::from_millis(220),
+        scrolled,
+    );
+    let nav_shown = root.fades.value_or("settings-nav", scrolled);
+    let sub = screen != Screen::Main;
+    let top = NAV_TOP - MARGIN;
+    let solid = theme::pick(gpui::rgba(0x161618ff), gpui::rgba(0xf4f4f6ff));
+    let shade_height = top + NAV + 24.;
+    let nav = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(shade_height))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_t(px(RADIUS))
+                .opacity(nav_shown)
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(
+                        theme::fade(solid, 0.92),
+                        (top + NAV * 0.6) / shade_height,
+                    ),
+                    gpui::linear_color_stop(theme::fade(solid, 0.), 1.),
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(top))
+                .left(px(18.))
+                .right(px(18.))
+                .h(px(NAV))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(96.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::BOLD)
+                                .mt(px(6. * (1. - nav_shown)))
+                                .opacity(nav_shown)
+                                .child(title(screen)),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .flex()
+                        .items_center()
+                        .when(sub, |el| el.child(back(root, cx))),
+                ),
+        );
+    div()
+        .id("settings-panel")
+        .occlude()
+        .relative()
+        .size_full()
+        .rounded(px(RADIUS))
+        .child(glass(RADIUS, 0.))
+        .border_1()
+        .border_color(theme::stroke())
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.3),
+            offset: gpui::point(px(0.), px(12.)),
+            blur_radius: px(36.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .child(
+            div()
+                .id("settings-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&root.settings_scroll.handle)
+                .child(
+                    div()
+                        .pt(px(top + if sub { NAV + 4. } else { 2. }))
+                        .pb(px(28.))
+                        .px(px(8.))
+                        .child(
+                            div()
+                                .opacity(shown)
+                                .ml(px((1. - shown) * 40. * direction))
+                                .child(body),
+                        ),
+                ),
+        )
+        .child(root.settings_scroll.driver())
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(28.))
+                .rounded_b(px(RADIUS))
+                .bg(gpui::linear_gradient(
+                    0.,
+                    gpui::linear_color_stop(theme::fade(solid, 0.85), 0.),
+                    gpui::linear_color_stop(theme::fade(solid, 0.), 1.),
+                )),
+        )
+        .child(nav)
+}
+
+pub fn overlay(root: &Root, amount: f32, cx: &mut Context<Root>) -> impl IntoElement {
+    div()
+        .absolute()
+        .top(px(MARGIN))
+        .bottom(px(MARGIN))
+        .right(px(MARGIN - (1. - amount) * (WIDTH + 48.)))
+        .w(px(WIDTH))
+        .opacity(amount)
+        .child(panel(root, cx))
+}
+
+pub fn animate(root: &Root) {
+    root.fades.jump("settings-screen", 0.);
+    root.fades.glide("settings-screen", 1., SLIDE, 0.);
+}

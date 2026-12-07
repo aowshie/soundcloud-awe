@@ -5,3 +5,5 @@ src-tauri/gen/
 .claude/
 *.key
 .env*
+/target/
+/release/out/

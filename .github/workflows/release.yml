@@ -5,11 +5,6 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      verify_release_id:
-        description: 'Verify an existing release draft by ID without rebuilding'
-        type: string
-        required: false
 
 permissions:
   contents: write
@@ -20,90 +15,98 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - run: pnpm install --frozen-lockfile
 
       - name: Check release version
         id: version
         shell: pwsh
         run: |
-          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-          $frontend = Get-Content package.json -Raw | ConvertFrom-Json
-          $cargo = cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
-          $tag = "v$($config.version)"
-          if ($config.version -ne $frontend.version -or $config.version -ne $cargo.packages[0].version) {
-            throw 'Tauri, npm and Cargo versions must match.'
-          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = "v$version"
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) {
             throw "The release tag must be $tag."
           }
+          "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
 
-      - uses: tauri-apps/tauri-action@v0
-        id: bundle
-        if: ${{ !inputs.verify_release_id }}
+      - run: cargo build --release --locked
+
+      - name: Build installer
+        id: installer
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) {
+            choco install nsis -y --no-progress | Out-Null
+          }
+          New-Item -ItemType Directory -Force release/out | Out-Null
+          $setup = (Resolve-Path release/out).Path + "\SoundCloud_${env:VERSION}_x64-setup.exe"
+          & $nsis "/DOUTFILE=$setup" "/DBINARY=$((Resolve-Path target/release/soundcloud.exe).Path)" "/DVERSION=$env:VERSION" release/installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'makensis failed.' }
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+
+      - name: Sign installer
+        shell: pwsh
+        env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: ${{ steps.version.outputs.tag }}
-          releaseName: SoundCloud ℮ ${{ steps.version.outputs.tag }}
-          releaseDraft: true
-          includeUpdaterJson: true
-          tauriScript: pnpm tauri
+          SETUP: ${{ steps.installer.outputs.setup }}
+        run: |
+          npx --yes @tauri-apps/cli@2 signer sign $env:SETUP
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path "$env:SETUP.sig")) { throw 'Signing failed.' }
 
-      - name: Verify updater assets
+      - name: Write updater manifest
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SETUP: ${{ steps.installer.outputs.setup }}
+        run: |
+          $signature = (Get-Content "$env:SETUP.sig" -Raw).Trim()
+          $name = Split-Path $env:SETUP -Leaf
+          $source = Get-Content src/update.rs -Raw
+          $pubkey = [regex]::Match($source, 'const PUBKEY: &str = "([^"]+)"').Groups[1].Value
+          $publicKey = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($pubkey)) -split '\r?\n'
+          $keyId = [Convert]::ToHexString([Convert]::FromBase64String($publicKey[1]), 2, 8)
+          $lines = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signature)) -split '\r?\n'
+          if ([Convert]::ToHexString([Convert]::FromBase64String($lines[1]), 2, 8) -ne $keyId) {
+            throw 'The installer must be signed with the key the app trusts.'
+          }
+          $platform = [ordered]@{
+            signature = $signature
+            url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$name"
+          }
+          $feed = [ordered]@{
+            version = $env:VERSION
+            notes = "SoundCloud $env:VERSION"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{
+              'windows-x86_64' = $platform
+              'windows-x86_64-nsis' = $platform
+            }
+          }
+          [IO.File]::WriteAllText("release/out/latest.json", ($feed | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
+
+      - name: Upload release draft
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ inputs.verify_release_id || steps.bundle.outputs.releaseId }}
+          TAG: ${{ steps.version.outputs.tag }}
+          SETUP: ${{ steps.installer.outputs.setup }}
         run: |
-          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
-          $api = "repos/$env:GITHUB_REPOSITORY/releases"
-          $release = gh api "$api/$env:RELEASE_ID" | ConvertFrom-Json
-          $tag = "v$($config.version)"
-          if ($release.tag_name -cne $tag) { throw "Expected the release for $tag." }
-          $manifestAsset = $release.assets | Where-Object name -eq 'latest.json'
-          if (!$manifestAsset) { throw 'The release is missing latest.json.' }
-          $manifest = gh api -H 'Accept: application/octet-stream' "$api/assets/$($manifestAsset.id)" | ConvertFrom-Json
-          if ($manifest.version -cne $config.version) { throw 'The updater manifest version does not match the build.' }
-
-          $publicKey = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($config.plugins.updater.pubkey)) -split '\r?\n'
-          $publicKeyBytes = [Convert]::FromBase64String($publicKey[1])
-          $keyId = [Convert]::ToHexString($publicKeyBytes, 2, 8)
-          $signedVersion = "version:$($config.version)"
-          # GitHub uses an untagged URL for draft assets. The updater uses the published tag URL.
-          $downloadPrefix = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$tag"
-          $installerUrls = $release.assets |
-            Where-Object { $_.state -eq 'uploaded' -and $_.name -like '*-setup.exe' } |
-            ForEach-Object { "$downloadPrefix/$([Uri]::EscapeDataString($_.name))" }
-          $targets = 'windows-x86_64', 'windows-x86_64-nsis' | Where-Object { $manifest.platforms.$_ }
-          if (!$targets) { throw 'The manifest is missing a Windows x64 update.' }
-          foreach ($name in $targets) {
-            $platform = $manifest.platforms.$name
-            if (!$platform.url -or !$platform.signature) { throw "The manifest is missing $name." }
-            if ($platform.url -cnotin $installerUrls) {
-              throw "The manifest points to a missing NSIS installer for $name."
-            }
-            $signature = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($platform.signature)) -split '\r?\n'
-            $signatureBytes = [Convert]::FromBase64String($signature[1])
-            if ([Convert]::ToHexString($signatureBytes, 2, 8) -ne $keyId -or
-                $signedVersion -cnotin ($signature[2] -split '\s+')) {
-              throw "The updater signature for $name must use the configured key and cover version $($config.version)."
-            }
+          $files = $env:SETUP, "$env:SETUP.sig", 'release/out/latest.json'
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @files --clobber
+          } else {
+            gh release create $env:TAG @files --draft --title "SoundCloud ℮ $env:TAG" --notes "SoundCloud $env:TAG"
           }
+          if ($LASTEXITCODE -ne 0) { throw 'Uploading the release failed.' }

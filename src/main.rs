@@ -1,0 +1,52 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod api;
+mod assets;
+mod audio;
+mod discord;
+mod http;
+mod i18n;
+mod native;
+mod settings;
+mod theme;
+mod thumb;
+mod token;
+mod tray;
+mod ui;
+mod update;
+
+use gpui::{
+    App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    prelude::*, px, size,
+};
+
+fn main() {
+    gpui_platform::application()
+        .with_assets(assets::Assets)
+        .run(|cx: &mut App| {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("SoundCloud".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                window_min_size: Some(size(px(900.), px(560.))),
+                window_background: WindowBackgroundAppearance::Opaque,
+                app_id: Some("soundcloud".into()),
+                ..Default::default()
+            };
+            ui::bind_keys(cx);
+            cx.open_window(options, |window, cx| cx.new(|cx| ui::Root::new(window, cx)))
+                .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}

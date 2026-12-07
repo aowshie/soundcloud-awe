@@ -1,0 +1,519 @@
+use std::collections::VecDeque;
+use std::io::{self, Read};
+use std::num::NonZero;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+use rodio::{ChannelCount, DeviceSinkBuilder, Player, SampleRate, Source};
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions, ReadOnlySource};
+use symphonia::core::meta::MetadataOptions;
+
+use crate::api::{self, Hls};
+
+const BUFFER_SECONDS: usize = 6;
+const CHUNK: usize = 4096;
+const FETCH_ATTEMPTS: usize = 3;
+const TICK: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Status {
+    pub loaded: bool,
+    pub playing: bool,
+    pub buffering: bool,
+    pub ended: bool,
+    pub failed: bool,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+}
+
+enum Command {
+    Load(Arc<Hls>, u64, Vec<Vec<u8>>),
+    Pause,
+    Resume,
+    Seek(u64),
+    Stop,
+    Volume(f32),
+}
+
+pub struct Audio {
+    commands: Sender<Command>,
+    status: Arc<Mutex<Status>>,
+}
+
+impl Audio {
+    pub fn new() -> Self {
+        let (commands, receiver) = mpsc::channel();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let shared = status.clone();
+        let _ = std::thread::Builder::new()
+            .name("audio".into())
+            .spawn(move || run(receiver, shared));
+        Self { commands, status }
+    }
+
+    pub fn load(&self, hls: Arc<Hls>, position_ms: u64, head: Vec<Vec<u8>>) {
+        let _ = self.commands.send(Command::Load(hls, position_ms, head));
+    }
+
+    pub fn pause(&self) {
+        self.mark_playing(false);
+        let _ = self.commands.send(Command::Pause);
+    }
+
+    pub fn resume(&self) {
+        self.mark_playing(true);
+        let _ = self.commands.send(Command::Resume);
+    }
+
+    fn mark_playing(&self, playing: bool) {
+        if let Ok(mut status) = self.status.lock()
+            && status.loaded
+            && !status.failed
+        {
+            status.playing = playing;
+        }
+    }
+
+    pub fn seek(&self, position_ms: u64) {
+        let _ = self.commands.send(Command::Seek(position_ms));
+    }
+
+    pub fn stop(&self) {
+        let _ = self.commands.send(Command::Stop);
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        let _ = self.commands.send(Command::Volume(volume.clamp(0., 1.)));
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().map(|status| *status).unwrap_or_default()
+    }
+}
+
+struct Queue {
+    samples: Mutex<VecDeque<f32>>,
+    space: Condvar,
+    format: OnceLock<(u32, u16)>,
+    done: AtomicBool,
+    failed: AtomicBool,
+    cancel: AtomicBool,
+    played: AtomicU64,
+}
+
+impl Queue {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            samples: Mutex::new(VecDeque::new()),
+            space: Condvar::new(),
+            format: OnceLock::new(),
+            done: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+            played: AtomicU64::new(0),
+        })
+    }
+
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.space.notify_all();
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn push(&self, data: &[f32], capacity: usize) -> bool {
+        let Ok(mut samples) = self.samples.lock() else {
+            return false;
+        };
+        while samples.len() >= capacity && !self.cancelled() {
+            samples = match self.space.wait_timeout(samples, Duration::from_millis(200)) {
+                Ok((guard, _)) => guard,
+                Err(_) => return false,
+            };
+        }
+        if self.cancelled() {
+            return false;
+        }
+        samples.extend(data.iter().copied());
+        true
+    }
+
+    fn empty(&self) -> bool {
+        self.samples
+            .lock()
+            .map(|samples| samples.is_empty())
+            .unwrap_or(true)
+    }
+}
+
+struct QueueSource {
+    queue: Arc<Queue>,
+    chunk: Vec<f32>,
+    cursor: usize,
+    channels: ChannelCount,
+    rate: SampleRate,
+}
+
+impl Iterator for QueueSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.cursor >= self.chunk.len() {
+            self.chunk.clear();
+            self.cursor = 0;
+            if let Ok(mut samples) = self.queue.samples.lock() {
+                let take = samples.len().min(CHUNK);
+                self.chunk.extend(samples.drain(..take));
+            }
+            self.queue.space.notify_all();
+            if self.chunk.is_empty() {
+                if self.queue.done.load(Ordering::SeqCst) || self.queue.cancelled() {
+                    return None;
+                }
+                return Some(0.0);
+            }
+            self.queue
+                .played
+                .fetch_add(self.chunk.len() as u64, Ordering::Relaxed);
+        }
+        let sample = self.chunk[self.cursor];
+        self.cursor += 1;
+        Some(sample)
+    }
+}
+
+impl Source for QueueSource {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+struct Playback {
+    hls: Arc<Hls>,
+    queue: Arc<Queue>,
+    base_ms: u64,
+    attached: bool,
+}
+
+fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
+    let mut device = DeviceSinkBuilder::open_default_sink().ok();
+    let mut player = device
+        .as_ref()
+        .map(|device| Player::connect_new(device.mixer()));
+    let mut volume = 1.;
+    let mut current: Option<Playback> = None;
+    let mut paused = false;
+    loop {
+        match commands.recv_timeout(TICK) {
+            Ok(command) => {
+                let load = match command {
+                    Command::Load(hls, position, head) => {
+                        paused = false;
+                        if player.is_none() {
+                            device = DeviceSinkBuilder::open_default_sink().ok();
+                            player = device.as_ref().map(|device| {
+                                let fresh = Player::connect_new(device.mixer());
+                                fresh.set_volume(volume);
+                                fresh
+                            });
+                        }
+                        Some((hls, position, head))
+                    }
+                    Command::Seek(position) => current
+                        .as_ref()
+                        .map(|playback| (playback.hls.clone(), position, Vec::new())),
+                    Command::Pause => {
+                        paused = true;
+                        None
+                    }
+                    Command::Resume => {
+                        paused = false;
+                        None
+                    }
+                    Command::Stop => {
+                        if let Some(playback) = current.take() {
+                            playback.queue.cancel();
+                        }
+                        None
+                    }
+                    Command::Volume(level) => {
+                        volume = level;
+                        if let Some(player) = &player {
+                            player.set_volume(level);
+                        }
+                        None
+                    }
+                };
+                if let Some((hls, position, head)) = load {
+                    if let Some(playback) = current.take() {
+                        playback.queue.cancel();
+                    }
+                    if let Some(player) = &player {
+                        player.clear();
+                    }
+                    current = Some(start(hls, position, head));
+                }
+                if let Some(player) = &player {
+                    if paused {
+                        player.pause()
+                    } else {
+                        player.play()
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if let (Some(playback), Some(player)) = (current.as_mut(), &player)
+            && !playback.attached
+            && let Some(&(rate, channels)) = playback.queue.format.get()
+            && let (Some(rate), Some(channels)) = (NonZero::new(rate), NonZero::new(channels))
+        {
+            player.append(QueueSource {
+                queue: playback.queue.clone(),
+                chunk: Vec::new(),
+                cursor: 0,
+                channels,
+                rate,
+            });
+            playback.attached = true;
+            if !paused {
+                player.play();
+            }
+        }
+        let next = match &current {
+            None => Status::default(),
+            Some(playback) => {
+                let queue = &playback.queue;
+                let failed = queue.failed.load(Ordering::SeqCst) || player.is_none();
+                let done = queue.done.load(Ordering::SeqCst);
+                let empty = queue.empty();
+                let played_ms = queue
+                    .format
+                    .get()
+                    .map(|&(rate, channels)| {
+                        queue.played.load(Ordering::Relaxed) * 1000
+                            / (u64::from(rate) * u64::from(channels.max(1))).max(1)
+                    })
+                    .unwrap_or(0);
+                let ended = !failed
+                    && done
+                    && empty
+                    && player.as_ref().is_some_and(|player| player.empty());
+                Status {
+                    loaded: true,
+                    playing: !paused && !failed && !ended,
+                    buffering: !paused && !done && empty,
+                    ended,
+                    failed,
+                    position_ms: (playback.base_ms + played_ms).min(playback.hls.duration_ms),
+                    duration_ms: playback.hls.duration_ms,
+                }
+            }
+        };
+        if let Ok(mut shared) = status.lock() {
+            *shared = next;
+        }
+    }
+}
+
+fn start(hls: Arc<Hls>, position_ms: u64, head: Vec<Vec<u8>>) -> Playback {
+    let position_ms = position_ms.min(hls.duration_ms.saturating_sub(1000));
+    let first = hls
+        .segments
+        .iter()
+        .rposition(|segment| segment.start_ms <= position_ms)
+        .unwrap_or(0);
+    let skip_ms = position_ms - hls.segments[first].start_ms;
+    let queue = Queue::new();
+    let worker_queue = queue.clone();
+    let worker_hls = hls.clone();
+    let _ = std::thread::Builder::new()
+        .name("decoder".into())
+        .spawn(move || {
+            let head = if first == 0 { head } else { Vec::new() };
+            if decode(&worker_hls, first, skip_ms, head, &worker_queue).is_err()
+                && !worker_queue.cancelled()
+            {
+                worker_queue.failed.store(true, Ordering::SeqCst);
+            }
+            worker_queue.done.store(true, Ordering::SeqCst);
+        });
+    Playback {
+        hls,
+        queue,
+        base_ms: position_ms,
+        attached: false,
+    }
+}
+
+fn decode(
+    hls: &Hls,
+    first: usize,
+    skip_ms: u64,
+    head: Vec<Vec<u8>>,
+    queue: &Arc<Queue>,
+) -> Result<(), ()> {
+    let mut urls: VecDeque<String> = VecDeque::with_capacity(hls.segments.len() - first + 1);
+    urls.push_back(hls.init.clone());
+    urls.extend(
+        hls.segments[first..]
+            .iter()
+            .map(|segment| segment.url.clone()),
+    );
+    urls.drain(..head.len().min(urls.len()));
+    let reader = SegmentReader {
+        ready: head.into(),
+        urls,
+        buffer: Vec::new(),
+        cursor: 0,
+        queue: queue.clone(),
+    };
+    let stream = MediaSourceStream::new(
+        Box::new(ReadOnlySource::new(reader)),
+        MediaSourceStreamOptions::default(),
+    );
+    let mut hint = Hint::new();
+    hint.with_extension("mp4");
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|_| ())?;
+    let track = format.default_track(TrackType::Audio).ok_or(())?;
+    let track_id = track.id;
+    let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else {
+        return Err(());
+    };
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .map_err(|_| ())?;
+    let mut interleaved: Vec<f32> = Vec::new();
+    let mut skip_samples: Option<usize> = None;
+    let mut capacity = 0;
+    while !queue.cancelled() {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(_) if queue.cancelled() => break,
+            Err(_) => return Err(()),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        let Ok(buffer) = decoder.decode(&packet) else {
+            continue;
+        };
+        let rate = buffer.spec().rate();
+        let channels = buffer.spec().channels().count() as u16;
+        if rate == 0 || channels == 0 {
+            continue;
+        }
+        if queue.format.get().is_none() {
+            let _ = queue.format.set((rate, channels));
+            capacity = rate as usize * channels as usize * BUFFER_SECONDS;
+        }
+        interleaved.clear();
+        buffer.copy_to_vec_interleaved(&mut interleaved);
+        let skip = skip_samples
+            .get_or_insert((skip_ms * u64::from(rate) / 1000) as usize * channels as usize);
+        let start = (*skip).min(interleaved.len());
+        *skip -= start;
+        if start < interleaved.len() && !queue.push(&interleaved[start..], capacity) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+struct SegmentReader {
+    ready: VecDeque<Vec<u8>>,
+    urls: VecDeque<String>,
+    buffer: Vec<u8>,
+    cursor: usize,
+    queue: Arc<Queue>,
+}
+
+impl Read for SegmentReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        while self.cursor >= self.buffer.len() {
+            if self.queue.cancelled() {
+                return Ok(0);
+            }
+            let data = match self.ready.pop_front() {
+                Some(data) => data,
+                None => {
+                    let Some(url) = self.urls.pop_front() else {
+                        return Ok(0);
+                    };
+                    (0..FETCH_ATTEMPTS)
+                        .find_map(|_| api::fetch_media(&url))
+                        .ok_or_else(|| io::Error::other("segment download failed"))?
+                }
+            };
+            self.buffer = data;
+            self.cursor = 0;
+        }
+        let count = out.len().min(self.buffer.len() - self.cursor);
+        out[..count].copy_from_slice(&self.buffer[self.cursor..self.cursor + count]);
+        self.cursor += count;
+        Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Session;
+
+    #[test]
+    #[ignore]
+    fn first_seconds_decode() {
+        let session = Session::new(crate::token::load());
+        let library = session.library().unwrap();
+        let track = library
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.items)
+            .find_map(|item| item.track_id)
+            .unwrap();
+        let hls = session.stream(track).unwrap();
+        println!(
+            "segments {} duration {} ms",
+            hls.segments.len(),
+            hls.duration_ms
+        );
+        let queue = Queue::new();
+        let worker = queue.clone();
+        let handle = std::thread::spawn(move || decode(&hls, 1, 2500, Vec::new(), &worker));
+        std::thread::sleep(Duration::from_secs(4));
+        let buffered = queue.samples.lock().unwrap().len();
+        queue.cancel();
+        let _ = handle.join();
+        println!("format {:?} buffered {buffered}", queue.format.get());
+        assert!(queue.format.get().is_some() && buffered > 44_100);
+    }
+}
