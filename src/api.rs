@@ -50,6 +50,7 @@ pub enum ApiError {
     Network,
     Status(u16),
     Format,
+    Protected,
     NoClientId,
 }
 
@@ -470,14 +471,26 @@ impl Session {
         Ok(library)
     }
 
+    pub fn liked_ids(&self) -> Result<HashSet<u64>, ApiError> {
+        self.get::<Page<u64>>("/me/track_likes/ids?limit=5000")
+            .map(|page| page.collection.into_iter().collect())
+    }
+
     pub fn stream(&self, track_id: u64) -> Result<Hls, ApiError> {
         let track: RawMediaTrack = self.get(&format!("/tracks/{track_id}"))?;
         let authorization = track
             .track_authorization
             .filter(|value| value.len() <= 4096 && value.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or(ApiError::Format)?;
-        let transcoding = pick_transcoding(track.media.ok_or(ApiError::Format)?.transcodings)
-            .ok_or(ApiError::Format)?;
+        let transcodings = track.media.ok_or(ApiError::Format)?.transcodings;
+        let protected = transcodings
+            .iter()
+            .any(|t| t.format.protocol.ends_with("encrypted-hls"));
+        let transcoding = pick_transcoding(transcodings).ok_or(if protected {
+            ApiError::Protected
+        } else {
+            ApiError::Format
+        })?;
         let path = transcoding
             .url
             .strip_prefix(API)

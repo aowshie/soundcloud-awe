@@ -38,6 +38,8 @@ icons!(
     "speaker_wave2",
     "speaker_wave3",
     "chevron_right",
+    "spinner",
+    "set_drm",
     "user",
     "tracks",
     "sidebar",

@@ -26,6 +26,10 @@ pub fn tr(text: &'static str) -> &'static str {
         "Related tracks" => "Похожие треки",
         "Follow back" => "Подписаться в ответ",
         "Can't play this track" => "Не удалось воспроизвести трек",
+        "Protected by the rights holder" => "Защищён правообладателем (DRM)",
+        "DRM track: turn on DRM support in settings" => {
+            "DRM-трек: включите поддержку DRM в настройках"
+        }
         "RECENT FOLLOWERS" => "НОВЫЕ ПОДПИСЧИКИ",
         "New tracks and reposts from people you follow." => {
             "Новые треки и репосты от ваших подписок."

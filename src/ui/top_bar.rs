@@ -76,25 +76,23 @@ fn icon(path: &'static str, size: f32) -> gpui::Svg {
 fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> impl IntoElement {
     let page = root.page;
     let fades = &root.fades;
-    let mut choices = vec![
-        switch::Choice {
-            label: crate::i18n::tr("Home").into(),
-            icon: Some("icons/home.svg"),
-            active: page == Page::Home,
-            on_click: Box::new(
-                cx.listener(|this, _: &ClickEvent, _, cx| this.open(Page::Home, cx)),
-            ),
-        },
-        switch::Choice {
+    let mut choices = vec![switch::Choice {
+        label: crate::i18n::tr("Home").into(),
+        icon: Some("icons/home.svg"),
+        active: page == Page::Home,
+        on_click: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.open(Page::Home, cx))),
+    }];
+    if root.settings.titlebar.show_feed {
+        choices.push(switch::Choice {
             label: crate::i18n::tr("Feed").into(),
             icon: Some("icons/feed.svg"),
             active: page == Page::Feed,
             on_click: Box::new(
                 cx.listener(|this, _: &ClickEvent, _, cx| this.open(Page::Feed, cx)),
             ),
-        },
-    ];
-    if root.signed_in_now() {
+        });
+    }
+    if root.signed_in_now() && root.settings.titlebar.show_likes {
         choices.push(switch::Choice {
             label: crate::i18n::tr("Likes").into(),
             icon: Some("icons/heart.svg"),
@@ -106,7 +104,6 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
             on_click: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.open_likes(cx))),
         });
     }
-    let back = back.then(|| back_button(fades, cx));
     div()
         .flex()
         .items_center()
@@ -137,17 +134,20 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
                 .p(px(4.))
                 .rounded_full()
                 .child(glass(18., 0.))
-                .children(back)
+                .child(back_button(back, fades, cx))
+                .child(refresh_button(root, cx))
                 .child(switch::render("nav", 14., choices, root, cx)),
         )
 }
 
-fn back_button(fades: &Fades, cx: &mut Context<Root>) -> impl IntoElement {
-    let hover = fades.value("back");
+fn refresh_button(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let fades = &root.fades;
+    let hover = fades.value("refresh");
+    let turn = fades.value("refresh-turn");
     fades
         .pressable(
             div()
-                .id("back")
+                .id("refresh")
                 .size(px(28.))
                 .flex()
                 .items_center()
@@ -155,16 +155,51 @@ fn back_button(fades: &Fades, cx: &mut Context<Root>) -> impl IntoElement {
                 .rounded_full()
                 .cursor_pointer()
                 .occlude()
-                .opacity(fades.dim("back"))
-                .on_hover(fades.hover("back"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx))),
-            "back",
+                .opacity(fades.dim("refresh"))
+                .on_hover(fades.hover("refresh"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.fades.jump("refresh-turn", 0.);
+                    this.fades
+                        .tween("refresh-turn", 1., Duration::from_millis(650), 0.);
+                    this.refresh_page(cx);
+                })),
+            "refresh",
         )
-        .child(icon("icons/back.svg", 16.).text_color(theme::mix(
-            theme::fg_2(),
-            theme::fg(),
-            hover,
-        )))
+        .child(
+            icon("icons/set_refresh.svg", 18.)
+                .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
+                .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                    turn * std::f32::consts::TAU,
+                ))),
+        )
+}
+
+fn back_button(enabled: bool, fades: &Fades, cx: &mut Context<Root>) -> impl IntoElement {
+    let hover = if enabled { fades.value("back") } else { 0. };
+    let button = div()
+        .id("back")
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .occlude()
+        .opacity(if enabled { fades.dim("back") } else { 0.35 })
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .on_hover(fades.hover("back"))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx)))
+        });
+    let glyph =
+        icon("icons/back.svg", 16.).text_color(theme::mix(theme::fg_2(), theme::fg(), hover));
+    if enabled {
+        fades
+            .pressable(button, "back")
+            .child(glyph)
+            .into_any_element()
+    } else {
+        button.child(glyph).into_any_element()
+    }
 }
 
 const SEARCH_NARROW: f32 = 200.;

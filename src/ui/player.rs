@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, SharedString,
-    canvas, div, prelude::*, px, svg,
+    AnimationExt, AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels,
+    SharedString, canvas, div, prelude::*, px, svg,
 };
 
 use super::fade::{FOLLOW, Fades, GLIDE, GROW, SETTLE};
@@ -9,6 +9,7 @@ use super::{Page, Repeat, Root, artwork, duration, glass};
 use crate::theme;
 
 const HEIGHT: f32 = 68.;
+const SPINNER: &str = "icons/spinner.svg";
 const RADIUS: f32 = 22.;
 const PRESS_SHRINK: f32 = 0.14;
 const LARGE: f32 = 24.;
@@ -51,7 +52,11 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     );
     let flip = root.fades.value_or("play-state", state);
     let pop = 1. - 0.6 * flip * (1. - flip);
-    let subtitle = if now.failed {
+    let subtitle = if now.failed && now.protected && !root.settings.general.support_drm {
+        crate::i18n::tr("DRM track: turn on DRM support in settings").to_owned()
+    } else if now.failed && now.protected {
+        crate::i18n::tr("Protected by the rights holder").to_owned()
+    } else if now.failed {
         crate::i18n::tr("Can't play this track").to_owned()
     } else {
         item.subtitle.clone()
@@ -175,7 +180,9 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         .child(
             button_scaled(
                 "play-pause",
-                if playing {
+                if root.starting() {
+                    SPINNER
+                } else if playing {
                     "icons/pause.svg"
                 } else {
                     "icons/play.svg"
@@ -414,14 +421,30 @@ fn button_scaled(
         .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
             up_out(&event.button, window, cx)
         })
-        .child(
+        .child(if path == SPINNER {
+            svg()
+                .path(path)
+                .size(px(size * 0.72))
+                .text_color(color)
+                .with_animation(
+                    "spinner",
+                    gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                    |svg, delta| {
+                        svg.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                            delta * std::f32::consts::TAU,
+                        )))
+                    },
+                )
+                .into_any_element()
+        } else {
             svg()
                 .path(path)
                 .size(px(size))
                 .ml(px(nudge))
                 .text_color(color)
-                .with_transformation(gpui::Transformation::scale(gpui::size(scale, scale))),
-        )
+                .with_transformation(gpui::Transformation::scale(gpui::size(scale, scale)))
+                .into_any_element()
+        })
 }
 
 impl Root {

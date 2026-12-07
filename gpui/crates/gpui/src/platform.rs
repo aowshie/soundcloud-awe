@@ -1314,6 +1314,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn resize(&mut self, size: Size<Pixels>);
     fn scale_factor(&self) -> f32;
+    fn set_zoom(&self, _zoom: f32) {}
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     fn mouse_position(&self) -> Point<Pixels>;

@@ -5345,7 +5345,7 @@ dependencies = [
 
 [[package]]
 name = "soundcloud"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5365,6 +5365,7 @@ dependencies = [
  "tray-icon",
  "unicode-segmentation",
  "ureq",
+ "webview2-com",
  "windows 0.62.2",
  "wry",
 ]

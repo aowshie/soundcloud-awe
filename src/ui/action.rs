@@ -50,6 +50,7 @@ pub fn open(
             url: PAGE,
             script: script(action)?,
             accept,
+            keep: false,
         },
         parent,
         scale,

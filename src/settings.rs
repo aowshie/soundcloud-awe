@@ -59,6 +59,7 @@ pub struct General {
     pub start_minimized: bool,
     pub streamer_mode: bool,
     pub check_updates_on_startup: bool,
+    pub support_drm: bool,
 }
 
 impl Default for General {
@@ -69,6 +70,7 @@ impl Default for General {
             start_minimized: false,
             streamer_mode: false,
             check_updates_on_startup: true,
+            support_drm: true,
         }
     }
 }
@@ -87,6 +89,8 @@ pub struct Titlebar {
     pub window_buttons: Buttons,
     pub buttons_side: Side,
     pub show_logo: bool,
+    pub show_feed: bool,
+    pub show_likes: bool,
 }
 
 impl Default for Titlebar {
@@ -95,6 +99,8 @@ impl Default for Titlebar {
             window_buttons: Buttons::default(),
             buttons_side: Side::default(),
             show_logo: true,
+            show_feed: true,
+            show_likes: true,
         }
     }
 }
@@ -173,6 +179,7 @@ pub struct Settings {
     pub dock: Dock,
     pub discord: Discord,
     pub volume: Option<f32>,
+    pub zoom: Option<f32>,
 }
 
 const LIMIT: u64 = 256 * 1024;

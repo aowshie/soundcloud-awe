@@ -3751,6 +3751,12 @@ impl Window {
         self.scale_factor
     }
 
+    /// Scales the whole window content by `zoom` on top of the display scale factor.
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut App) {
+        self.platform_window.set_zoom(zoom);
+        self.bounds_changed(cx);
+    }
+
     /// Overrides the display scale factor for tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_scale_factor(&mut self, scale_factor: f32) {

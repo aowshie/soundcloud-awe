@@ -55,8 +55,9 @@ const PAGE: &str = "page";
 const PAGE_FADE: Duration = Duration::from_millis(220);
 const PAGE_SHIFT: f32 = 8.;
 const RESTART_THRESHOLD_MS: u64 = 3000;
+const STALE: Duration = Duration::from_secs(120);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
     Feed,
@@ -79,7 +80,7 @@ pub enum Updating {
     Failed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum People {
     Likes,
     Following,
@@ -278,7 +279,13 @@ pub struct Root {
     settings_screen: settings::Screen,
     rpc_details: gpui::Entity<input::TextInput>,
     rpc_state: gpui::Entity<input::TextInput>,
-    icon_images: Vec<Arc<gpui::Image>>,
+    icon_images: Vec<[Arc<gpui::Image>; 2]>,
+    fetched: HashMap<Page, Instant>,
+    refreshing: Option<Page>,
+    zoom: f32,
+    zoom_now: f32,
+    zoom_changed: Option<Instant>,
+    zoom_task: Option<gpui::Task<()>>,
     hwnd: Option<isize>,
     tray: Option<crate::tray::Tray>,
     taskbar: Option<crate::taskbar::Taskbar>,
@@ -331,15 +338,23 @@ pub struct Comment {
     reply: Option<u64>,
 }
 
-gpui::actions!(player, [TogglePlay]);
+gpui::actions!(player, [TogglePlay, ZoomIn, ZoomOut, ZoomReset]);
+
+const ZOOM_MIN: f32 = 0.5;
+const ZOOM_MAX: f32 = 1.5;
+const ZOOM_STEP: f32 = 0.1;
+const ZOOM_TOAST: Duration = Duration::from_millis(1400);
 
 pub fn bind_keys(cx: &mut gpui::App) {
     input::bind(cx);
-    cx.bind_keys([gpui::KeyBinding::new(
-        "space",
-        TogglePlay,
-        Some("Player && !TextInput"),
-    )]);
+    cx.bind_keys([
+        gpui::KeyBinding::new("space", TogglePlay, Some("Player && !TextInput")),
+        gpui::KeyBinding::new("ctrl-=", ZoomIn, None),
+        gpui::KeyBinding::new("ctrl-+", ZoomIn, None),
+        gpui::KeyBinding::new("ctrl-shift-=", ZoomIn, None),
+        gpui::KeyBinding::new("ctrl--", ZoomOut, None),
+        gpui::KeyBinding::new("ctrl-0", ZoomReset, None),
+    ]);
 }
 
 pub struct NowPlaying {
@@ -348,11 +363,19 @@ pub struct NowPlaying {
     index: usize,
     loading: bool,
     failed: bool,
+    protected: bool,
     request: u64,
 }
 
 impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let zoom = crate::settings::load()
+            .zoom
+            .unwrap_or(1.)
+            .clamp(ZOOM_MIN, ZOOM_MAX);
+        if (zoom - 1.).abs() > 0.001 {
+            window.set_zoom(zoom, cx);
+        }
         let mut root = Self {
             page: Page::Home,
             state: State::Loading,
@@ -417,15 +440,13 @@ impl Root {
                 .new(|cx| input::TextInput::new("{title}", crate::settings::TEMPLATE_MAX, cx)),
             rpc_state: cx
                 .new(|cx| input::TextInput::new("{artist}", crate::settings::TEMPLATE_MAX, cx)),
-            icon_images: settings::ICONS
-                .iter()
-                .map(|icon| {
-                    Arc::new(gpui::Image::from_bytes(
-                        gpui::ImageFormat::Png,
-                        settings::icon_bytes(*icon).to_vec(),
-                    ))
-                })
-                .collect(),
+            icon_images: settings::icon_images(window.scale_factor()),
+            fetched: HashMap::new(),
+            refreshing: None,
+            zoom,
+            zoom_now: zoom,
+            zoom_changed: None,
+            zoom_task: None,
             hwnd: crate::native::hwnd(window),
             tray: None,
             taskbar: crate::native::hwnd(window).and_then(crate::taskbar::Taskbar::new),
@@ -522,11 +543,11 @@ impl Root {
         match page {
             Page::Track(id) if self.track_view.as_ref().is_none_or(|view| view.id != id) => {
                 self.detail_scroll.reset();
-                self.load_track(id, cx);
+                self.load_track(id, false, cx);
             }
             Page::User(id) if self.user_view.as_ref().is_none_or(|view| view.id != id) => {
                 self.detail_scroll.reset();
-                self.load_user(id, cx);
+                self.load_user(id, false, cx);
             }
             Page::Playlist(key)
                 if self
@@ -535,7 +556,7 @@ impl Root {
                     .is_none_or(|view| view.key != key) =>
             {
                 self.detail_scroll.reset();
-                self.load_playlist(key, cx);
+                self.load_playlist(key, false, cx);
             }
             Page::People(kind, id)
                 if self
@@ -544,7 +565,7 @@ impl Root {
                     .is_none_or(|view| view.kind != kind || view.id != id) =>
             {
                 self.detail_scroll.reset();
-                self.load_people(kind, id, cx);
+                self.load_people(kind, id, false, cx);
             }
             Page::Track(_)
             | Page::User(_)
@@ -568,10 +589,251 @@ impl Root {
             }
             _ => {}
         }
+        if self
+            .fetched
+            .get(&page)
+            .is_none_or(|at| at.elapsed() > STALE)
+        {
+            self.reload(page, cx);
+        }
         cx.notify();
     }
 
-    fn load_track(&mut self, id: u64, cx: &mut Context<Self>) {
+    fn zoom_to(&mut self, target: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let target =
+            ((target.clamp(ZOOM_MIN, ZOOM_MAX) * 100.).round() / 100.).clamp(ZOOM_MIN, ZOOM_MAX);
+        self.zoom_changed = Some(Instant::now());
+        cx.notify();
+        if (target - self.zoom).abs() < 0.001 {
+            return;
+        }
+        self.zoom = target;
+        self.settings.zoom = ((target - 1.).abs() > 0.001).then_some(target);
+        self.save_settings(cx);
+        if self.zoom_task.is_some() {
+            return;
+        }
+        self.zoom_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let done = this
+                    .update_in(cx, |this, window, cx| {
+                        let gap = this.zoom - this.zoom_now;
+                        let done = gap.abs() < 0.002;
+                        this.zoom_now = if done {
+                            this.zoom
+                        } else {
+                            this.zoom_now + gap * 0.28
+                        };
+                        window.set_zoom(this.zoom_now, cx);
+                        if done {
+                            this.zoom_task = None;
+                        }
+                        done
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn zoom_driver(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let entity = entity.clone();
+                window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture || !event.modifiers.control {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let steps = match event.delta {
+                        gpui::ScrollDelta::Lines(lines) => lines.y.signum(),
+                        gpui::ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 120.,
+                    };
+                    if steps == 0. {
+                        return;
+                    }
+                    entity
+                        .update(cx, |this, cx| {
+                            this.zoom_to(this.zoom + steps * ZOOM_STEP, window, cx)
+                        })
+                        .ok();
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    fn zoom_toast(&self, window: &mut Window) -> Option<impl IntoElement + use<>> {
+        let elapsed = self.zoom_changed?.elapsed();
+        if elapsed > ZOOM_TOAST {
+            return None;
+        }
+        window.request_animation_frame();
+        let left = (ZOOM_TOAST - elapsed).as_secs_f32();
+        let shown = (left / 0.25).min(elapsed.as_secs_f32() / 0.12).min(1.);
+        Some(
+            div()
+                .absolute()
+                .top(px(64.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .opacity(shown)
+                .child(
+                    div()
+                        .relative()
+                        .px(px(14.))
+                        .py(px(6.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme::stroke())
+                        .bg(theme::fade(
+                            theme::mix(theme::bg(), theme::card(), 0.5),
+                            0.96,
+                        ))
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme::fg())
+                        .child(format!("{}%", (self.zoom * 100.).round() as i32)),
+                ),
+        )
+    }
+
+    fn settle(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.refreshing == Some(page) {
+            self.refreshing = None;
+            cx.notify();
+        }
+    }
+
+    fn reload(&mut self, page: Page, cx: &mut Context<Self>) {
+        match page {
+            Page::Track(id) => self.load_track(id, true, cx),
+            Page::User(id) => self.load_user(id, true, cx),
+            Page::Playlist(key) => self.load_playlist(key, true, cx),
+            Page::People(kind, id) => self.load_people(kind, id, true, cx),
+            _ => {}
+        }
+    }
+
+    fn refresh_page(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing.is_some() {
+            return;
+        }
+        let page = self.page;
+        self.refreshing = Some(page);
+        cx.notify();
+        match page {
+            Page::Home | Page::Feed => self.refresh_library(cx),
+            Page::Notifications => {
+                self.load_notifications(cx);
+                self.refreshing = None;
+            }
+            Page::Likes => {
+                self.load_likes(false, cx);
+                self.refreshing = None;
+            }
+            Page::Search | Page::History => self.refreshing = None,
+            _ => {
+                self.refresh_liked(cx);
+                self.reload(page, cx);
+            }
+        }
+    }
+
+    fn refresh_liked(&mut self, cx: &mut Context<Self>) {
+        if self.library.user_id.is_none() {
+            return;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let liked = cx
+                .background_executor()
+                .spawn(async move { session.liked_ids() })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Ok(liked) = liked {
+                    this.library.liked = liked;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn refresh_library(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.library() })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Ok(library) = result {
+                    this.library = library;
+                    this.fetch_images(cx);
+                    this.fetch_waves(cx);
+                    let feed = this.library.feed.clone();
+                    this.request_sets(&feed, cx);
+                }
+                this.settle(Page::Home, cx);
+                this.settle(Page::Feed, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn forget_unliked(&mut self, track: u64) {
+        let gone = |item: &Item| item.track_id == Some(track);
+        let own = self.library.user_id;
+        if let Some(view) = self
+            .people_view
+            .as_mut()
+            .filter(|view| view.kind == People::Likes && Some(view.id) == own)
+        {
+            view.items.retain(|item| !gone(item));
+        }
+        if let Some(view) = self.user_view.as_mut().filter(|view| Some(view.id) == own) {
+            view.likes.retain(|item| !gone(item));
+        }
+        if let Some(view) = self.likes_view.as_mut() {
+            view.items.retain(|item| !gone(item));
+        }
+        if let Some(shelf) = self
+            .library
+            .shelves
+            .iter_mut()
+            .find(|shelf| shelf.id == "likes")
+        {
+            shelf.items.retain(|item| !gone(item));
+        }
+    }
+
+    fn mark_likes_stale(&mut self) {
+        if let Some(own) = self.library.user_id {
+            self.fetched.remove(&Page::People(People::Likes, own));
+            self.fetched.remove(&Page::User(own));
+        }
+    }
+
+    fn load_track(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
+        self.fetched.insert(Page::Track(id), Instant::now());
+        if quiet && self.track_view.as_ref().is_some_and(|view| view.id == id) {
+            self.fetch_track(id, true, cx);
+            return;
+        }
         self.track_view = Some(TrackView {
             id,
             detail: None,
@@ -584,6 +846,10 @@ impl Root {
             sort: api::CommentSort::Newest,
             comment_likes: HashMap::new(),
         });
+        self.fetch_track(id, false, cx);
+    }
+
+    fn fetch_track(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let (detail, comments, related, likers, comment_likes, timed) = cx
@@ -616,6 +882,10 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.settle(Page::Track(id), cx);
+                if quiet && detail.is_none() {
+                    return;
+                }
                 let Some(view) = this.track_view.as_mut().filter(|view| view.id == id) else {
                     return;
                 };
@@ -797,12 +1067,20 @@ impl Root {
         }
     }
 
-    fn load_playlist(&mut self, key: u64, cx: &mut Context<Self>) {
-        self.playlist_view = Some(PlaylistView {
-            key,
-            detail: None,
-            loading: true,
-        });
+    fn load_playlist(&mut self, key: u64, quiet: bool, cx: &mut Context<Self>) {
+        self.fetched.insert(Page::Playlist(key), Instant::now());
+        let keep = quiet
+            && self
+                .playlist_view
+                .as_ref()
+                .is_some_and(|view| view.key == key);
+        if !keep {
+            self.playlist_view = Some(PlaylistView {
+                key,
+                detail: None,
+                loading: true,
+            });
+        }
         let Some(urn) = self.playlist_urns.borrow().get(&key).cloned() else {
             return;
         };
@@ -813,6 +1091,10 @@ impl Root {
                 .spawn(async move { session.playlist(&urn, true).ok() })
                 .await;
             this.update(cx, |this, cx| {
+                this.settle(Page::Playlist(key), cx);
+                if keep && detail.is_none() {
+                    return;
+                }
                 let Some(view) = this.playlist_view.as_mut().filter(|view| view.key == key) else {
                     return;
                 };
@@ -844,16 +1126,24 @@ impl Root {
         }
     }
 
-    fn load_people(&mut self, kind: People, id: u64, cx: &mut Context<Self>) {
-        self.people_view = Some(PeopleView {
-            kind,
-            id,
-            owner: None,
-            avatar: None,
-            people: Vec::new(),
-            items: Vec::new(),
-            loading: true,
-        });
+    fn load_people(&mut self, kind: People, id: u64, quiet: bool, cx: &mut Context<Self>) {
+        self.fetched.insert(Page::People(kind, id), Instant::now());
+        let keep = quiet
+            && self
+                .people_view
+                .as_ref()
+                .is_some_and(|view| view.kind == kind && view.id == id);
+        if !keep {
+            self.people_view = Some(PeopleView {
+                kind,
+                id,
+                owner: None,
+                avatar: None,
+                people: Vec::new(),
+                items: Vec::new(),
+                loading: true,
+            });
+        }
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let (owner, avatar, people, items) = cx
@@ -882,6 +1172,10 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.settle(Page::People(kind, id), cx);
+                if keep && people.is_empty() && items.is_empty() {
+                    return;
+                }
                 let Some(view) = this
                     .people_view
                     .as_mut()
@@ -1118,21 +1412,25 @@ impl Root {
             .or_else(|| self.image(url, HERO))
     }
 
-    fn load_user(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.user_view = Some(UserView {
-            id,
-            profile: None,
-            tab: api::Tab::All,
-            tabs: HashMap::new(),
-            next: HashMap::new(),
-            tab_loading: true,
-            more: false,
-            links: Vec::new(),
-            likes: Vec::new(),
-            followings: Vec::new(),
-            comments: Vec::new(),
-            loading: true,
-        });
+    fn load_user(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
+        self.fetched.insert(Page::User(id), Instant::now());
+        let keep = quiet && self.user_view.as_ref().is_some_and(|view| view.id == id);
+        if !keep {
+            self.user_view = Some(UserView {
+                id,
+                profile: None,
+                tab: api::Tab::All,
+                tabs: HashMap::new(),
+                next: HashMap::new(),
+                tab_loading: true,
+                more: false,
+                links: Vec::new(),
+                likes: Vec::new(),
+                followings: Vec::new(),
+                comments: Vec::new(),
+                loading: true,
+            });
+        }
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let (profile, (all, next), likes, followings, comments, links) = cx
@@ -1158,6 +1456,10 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.settle(Page::User(id), cx);
+                if keep && profile.is_none() {
+                    return;
+                }
                 let Some(view) = this.user_view.as_mut().filter(|view| view.id == id) else {
                     return;
                 };
@@ -1441,6 +1743,7 @@ impl Root {
             index,
             loading: true,
             failed: false,
+            protected: false,
             request,
         });
         self.start_current(cx);
@@ -1583,6 +1886,7 @@ impl Root {
         now.request += 1;
         now.loading = true;
         now.failed = false;
+        now.protected = false;
         let request = now.request;
         let length = now.queue.get(now.index).map_or(0, |item| item.duration_ms);
         let start_ms = self
@@ -1616,6 +1920,14 @@ impl Root {
                     Ok(hls) => {
                         this.audio.load(Arc::new(hls), start_ms, Vec::new());
                         this.prefetch_next(cx);
+                    }
+                    Err(ApiError::Protected) => {
+                        now.protected = true;
+                        if this.settings.general.support_drm && crate::web::available() {
+                            this.audio.load_web(track_id, start_ms);
+                        } else {
+                            now.failed = true;
+                        }
                     }
                     Err(_) => now.failed = true,
                 }
@@ -1666,7 +1978,16 @@ impl Root {
         .detach();
     }
 
+    fn starting(&self) -> bool {
+        self.now.as_ref().is_some_and(|now| {
+            !now.failed && (now.loading || (!self.status.loaded && !self.status.failed))
+        })
+    }
+
     fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.starting() {
+            return;
+        }
         let Some(now) = self.now.as_ref() else {
             return;
         };
@@ -1790,7 +2111,12 @@ impl Root {
                     } else {
                         this.library.liked.insert(track);
                     }
+                    return;
                 }
+                if !liked {
+                    this.forget_unliked(track);
+                }
+                this.mark_likes_stale();
             },
         );
     }
@@ -1865,7 +2191,7 @@ impl Root {
     }
 
     fn seek(&mut self, ratio: f32, cx: &mut Context<Self>) {
-        if self.status.duration_ms > 0 {
+        if self.status.duration_ms > 0 && !self.starting() {
             let target = (self.status.duration_ms as f32 * ratio) as u64;
             self.status.position_ms = target;
             self.audio.seek(target);
@@ -1881,6 +2207,7 @@ impl Root {
                     this.poll_tray(cx);
                     this.poll_taskbar(cx);
                     this.sync_discord();
+                    this.audio.tick();
                     let status = this.audio.status();
                     if status == this.status {
                         return;
@@ -2669,6 +2996,13 @@ impl Render for Root {
             .key_context("Player")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.zoom_to(this.zoom + ZOOM_STEP, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.zoom_to(this.zoom - ZOOM_STEP, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.zoom_to(1., window, cx)))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
@@ -2713,6 +3047,8 @@ impl Render for Root {
             .child(vignette(90.).top_0().bottom_0().left_0().w(px(16.)))
             .child(vignette(270.).top_0().bottom_0().right_0().w(px(16.)))
             .child(self.fades.driver())
+            .child(self.zoom_driver(cx))
+            .children(self.zoom_toast(window))
             .children(player::render(self, cx))
             .when(panel > 0.01, |el| {
                 el.child(settings::overlay(self, panel, cx))

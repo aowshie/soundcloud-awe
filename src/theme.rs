@@ -22,7 +22,7 @@ pub const FONT: &str = "Segoe UI Variable Text";
 pub const ICON_FONT: &str = "Segoe Fluent Icons";
 
 pub fn bg() -> Rgba {
-    pick(rgb(0x1c1c1e), rgb(0xf5f5f7))
+    pick(rgb(0x121212), rgb(0xf5f5f7))
 }
 
 pub fn glass() -> Rgba {

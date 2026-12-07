@@ -1,9 +1,9 @@
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroIsize;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
@@ -17,17 +17,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetMessageW, IDC_ARROW, IsIconic, KillTimer, LoadCursorW, LoadIconW, MB_OK, MSG, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassW, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-    SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_SIZE,
+    SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_SIZE,
     WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
-use wry::{Rect, WebContext, WebView, WebViewBuilder};
+use wry::{Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 const CLASS: PCWSTR = w!("SoundCloudWeb");
 const POLL_TIMER: usize = 1;
 const POLL_MS: u32 = 300;
 const MESSAGE_MAX: usize = 8192;
+const WM_EVAL: u32 = WM_APP + 1;
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess --autoplay-policy=no-user-gesture-required --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-site-isolation-trials --renderer-process-limit=1 --disable-background-networking --disable-extensions --js-flags=--lite-mode --enable-low-end-device-mode";
 
 pub enum Content {
     Page {
@@ -41,6 +43,7 @@ pub enum Content {
         url: &'static str,
         script: String,
         accept: fn(&str) -> Option<String>,
+        keep: bool,
     },
 }
 
@@ -60,9 +63,12 @@ pub enum Event {
     Closed,
 }
 
+type Scripts = Arc<Mutex<Vec<String>>>;
+
 #[derive(Clone)]
 pub struct Control {
     hwnd: Arc<AtomicIsize>,
+    scripts: Scripts,
 }
 
 impl Control {
@@ -80,7 +86,21 @@ impl Control {
         }
     }
 
-    #[cfg(test)]
+    pub fn eval(&self, script: String) {
+        if let Ok(mut scripts) = self.scripts.lock() {
+            if scripts.len() >= 64 {
+                return;
+            }
+            scripts.push(script);
+        }
+        let hwnd = self.hwnd.load(Ordering::SeqCst);
+        if hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_EVAL, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
     pub fn close(&self) {
         let hwnd = self.hwnd.load(Ordering::SeqCst);
         if hwnd != 0 {
@@ -95,6 +115,7 @@ type Watch = (&'static str, &'static str, fn(&str) -> bool);
 
 struct State {
     webview: Option<WebView>,
+    scripts: Scripts,
     _context: WebContext,
     cookie: Option<Watch>,
     busy: Cell<bool>,
@@ -115,6 +136,25 @@ impl HasWindowHandle for Parent {
     }
 }
 
+pub fn available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let mut version = windows::core::PWSTR::null();
+        let found = unsafe {
+            webview2_com::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString(
+                PCWSTR::null(),
+                &mut version,
+            )
+        }
+        .is_ok()
+            && !version.is_null();
+        if !version.is_null() {
+            unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(version.0 as _)) };
+        }
+        found
+    })
+}
+
 pub fn data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -126,12 +166,16 @@ pub fn data_dir() -> PathBuf {
 pub fn open(spec: Spec) -> (Control, Receiver<Event>) {
     let hwnd = Arc::new(AtomicIsize::new(0));
     let (events, receiver) = channel();
-    let control = Control { hwnd: hwnd.clone() };
+    let scripts = Scripts::default();
+    let control = Control {
+        hwnd: hwnd.clone(),
+        scripts: scripts.clone(),
+    };
     let spawned = std::thread::Builder::new()
         .name("web-window".into())
         .spawn({
             let events = events.clone();
-            move || run(spec, hwnd, events)
+            move || run(spec, hwnd, scripts, events)
         });
     if spawned.is_err() {
         let _ = events.send(Event::Closed);
@@ -139,11 +183,11 @@ pub fn open(spec: Spec) -> (Control, Receiver<Event>) {
     (control, receiver)
 }
 
-fn run(spec: Spec, shared: Arc<AtomicIsize>, events: Sender<Event>) {
+fn run(spec: Spec, shared: Arc<AtomicIsize>, scripts: Scripts, events: Sender<Event>) {
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     if let Some(hwnd) = create(&spec) {
         shared.store(hwnd.0 as isize, Ordering::SeqCst);
-        attach(hwnd, spec, events.clone());
+        attach(hwnd, spec, scripts, events.clone());
         let mut message = MSG::default();
         while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
             unsafe {
@@ -237,12 +281,13 @@ fn client(hwnd: HWND) -> Rect {
     }
 }
 
-fn attach(hwnd: HWND, spec: Spec, events: Sender<Event>) {
+fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
     let mut context = WebContext::new(Some(data_dir()));
     let parent = Parent(hwnd.0 as isize);
     let raw = hwnd.0 as isize;
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_incognito(true)
+        .with_additional_browser_args(BROWSER_ARGS)
         .with_bounds(client(hwnd));
     let (webview, cookie) = match spec.content {
         Content::Page {
@@ -271,6 +316,7 @@ fn attach(hwnd: HWND, spec: Spec, events: Sender<Event>) {
             url,
             script,
             accept,
+            keep,
         } => {
             let sender = events.clone();
             (
@@ -290,6 +336,9 @@ fn attach(hwnd: HWND, spec: Spec, events: Sender<Event>) {
                         }
                         if let Some(found) = accept(body) {
                             let _ = sender.send(Event::Found(found));
+                            if keep {
+                                return;
+                            }
                             unsafe {
                                 let _ = PostMessageW(
                                     Some(HWND(raw as *mut _)),
@@ -319,10 +368,14 @@ fn attach(hwnd: HWND, spec: Spec, events: Sender<Event>) {
         return;
     };
     let _ = webview.set_bounds(client(hwnd));
+    if spec.hidden {
+        lower_memory(&webview);
+    }
     let polling = cookie.is_some();
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             webview: Some(webview),
+            scripts,
             _context: context,
             cookie,
             busy: Cell::new(false),
@@ -364,6 +417,43 @@ fn poll(hwnd: HWND) {
     }
 }
 
+fn lower_memory(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, ICoreWebView2_19,
+    };
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+    unsafe {
+        if let Ok(core) = webview.controller().CoreWebView2()
+            && let Ok(core) = core.cast::<ICoreWebView2_19>()
+        {
+            let _ = core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+        }
+    }
+}
+
+fn evaluate() {
+    STATE.with(|state| {
+        let Ok(state) = state.try_borrow() else {
+            return;
+        };
+        let Some(state) = state.as_ref() else {
+            return;
+        };
+        let Some(webview) = state.webview.as_ref() else {
+            return;
+        };
+        let pending = state
+            .scripts
+            .lock()
+            .map(|mut scripts| std::mem::take(&mut *scripts))
+            .unwrap_or_default();
+        for script in pending {
+            let _ = webview.evaluate_script(&script);
+        }
+    });
+}
+
 fn close(hwnd: HWND) {
     let taken = STATE.with(|state| {
         let mut state = state.try_borrow_mut().ok()?;
@@ -393,6 +483,10 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
                     let _ = webview.set_bounds(client(hwnd));
                 }
             });
+            LRESULT(0)
+        }
+        WM_EVAL => {
+            evaluate();
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == POLL_TIMER => {
@@ -447,6 +541,7 @@ mod tests {
             url: "https://example.com/",
             script: "setTimeout(()=>window.ipc.postMessage('hello'),300)".into(),
             accept: |body| (body == "hello").then(|| body.to_owned()),
+            keep: false,
         }));
         assert_eq!(wait(events), (Some("hello".to_owned()), true));
     }

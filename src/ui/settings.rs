@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, SharedString, div, img, prelude::*, px, svg,
 };
 
-use super::{Root, Updating, artwork, glass, switch};
+use super::{Root, Updating, artwork, switch};
 use crate::i18n::ru;
 use crate::settings::{
     AppIcon, Buttons, Dock, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
@@ -40,6 +40,31 @@ pub fn icon_bytes(icon: AppIcon) -> &'static [u8] {
         AppIcon::Four => include_bytes!("../../assets/appicons/4.png"),
     }
 }
+
+fn sharp(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let resized = image.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
+    let mut out = std::io::Cursor::new(Vec::new());
+    resized.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+pub fn icon_images(scale: f32) -> Vec<[std::sync::Arc<gpui::Image>; 2]> {
+    let image = |bytes: &'static [u8], size: f32| {
+        let pixels = (size * scale.clamp(1., 4.)).round() as u32;
+        let data = sharp(bytes, pixels).unwrap_or_else(|| bytes.to_vec());
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, data))
+    };
+    ICONS
+        .iter()
+        .map(|icon| {
+            let bytes = icon_bytes(*icon);
+            [image(bytes, ICON_SMALL), image(bytes, APP_ICON - 10.)]
+        })
+        .collect()
+}
+
+const ICON_SMALL: f32 = 24.;
 
 fn icon_index(icon: AppIcon) -> usize {
     ICONS.iter().position(|item| *item == icon).unwrap_or(0)
@@ -126,7 +151,7 @@ fn choice<T: Copy + PartialEq + 'static>(
         .flex_none()
         .p(px(3.))
         .rounded_full()
-        .child(glass(16., 0.))
+        .bg(theme::glass())
         .child(switch::render(id, 13., choices, root, cx))
         .into_any_element()
 }
@@ -368,7 +393,8 @@ fn link(
 }
 
 fn icon_image(icon: AppIcon, size: f32, root: &Root) -> impl IntoElement {
-    img(root.icon_images[icon_index(icon)].clone())
+    let variant = usize::from(size > ICON_SMALL);
+    img(root.icon_images[icon_index(icon)][variant].clone())
         .size(px(size))
         .rounded(px(size * 0.22))
         .flex_none()
@@ -398,6 +424,94 @@ fn back(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             )
             .child(tr("Settings", "Настройки")),
     )
+}
+
+fn row_note(
+    icon: &'static str,
+    title: &'static str,
+    note: &'static str,
+    control: AnyElement,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .min_h(px(ROW + 8.))
+        .px(px(INSET))
+        .py(px(6.))
+        .child(glyph(icon))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(name(title))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(16.))
+                        .text_color(theme::fg_3())
+                        .child(note),
+                ),
+        )
+        .child(div().flex_none().child(control))
+        .into_any_element()
+}
+
+fn zoom_control(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let step = |id: &'static str, label: &'static str, delta: f32, cx: &mut Context<Root>| {
+        let hover = root.fades.value(id);
+        root.fades
+            .pressable(div().id(id), id)
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
+            .text_size(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::fg())
+            .on_hover(root.fades.hover(id))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.zoom_to(this.zoom + delta, window, cx)
+            }))
+            .child(label)
+    };
+    let value = format!("{}%", (root.zoom * 100.).round() as i32);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(step("zoom-out", "\u{2212}", -0.1, cx))
+        .child(
+            root.fades
+                .pressable(div().id("zoom-reset"), "zoom-reset")
+                .min_w(px(48.))
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::fg_2())
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.zoom_to(1., window, cx)),
+                )
+                .child(value),
+        )
+        .child(step("zoom-in", "+", 0.1, cx))
+        .into_any_element()
+}
+
+fn locked(control: AnyElement) -> AnyElement {
+    div()
+        .relative()
+        .opacity(0.4)
+        .child(control)
+        .child(div().absolute().inset_0().occlude())
+        .into_any_element()
 }
 
 fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
@@ -451,6 +565,34 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         root,
         cx,
     );
+    let webview = crate::web::available();
+    let drm = toggle(
+        "set-drm",
+        s.general.support_drm && webview,
+        root,
+        cx,
+        |s, v| s.general.support_drm = v,
+    );
+    let playback = section(
+        Some(tr("Playback", "Воспроизведение")),
+        true,
+        vec![row_note(
+            "icons/set_drm.svg",
+            tr("Support DRM", "Поддержка DRM"),
+            if webview {
+                tr("Requires WebView2", "Требуется WebView2")
+            } else {
+                tr("WebView2 is not installed", "WebView2 не установлен")
+            },
+            if webview { drm } else { locked(drm) },
+        )],
+        Some(tr(
+            "Protected tracks play through the official SoundCloud player. It uses about 150 MB of memory while such a track is playing.",
+            "Защищённые треки играют через официальный плеер SoundCloud. Пока такой трек играет, он занимает около 150 МБ памяти.",
+        )),
+        root,
+        cx,
+    );
     let appearance = section(
         Some(tr("Appearance", "Оформление")),
         true,
@@ -461,7 +603,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     "icons/set_app_icon.svg",
                     tr("App icon", "Иконка приложения"),
                 ),
-                icon_image(s.app_icon, 24., root).into_any_element(),
+                icon_image(s.app_icon, ICON_SMALL, root).into_any_element(),
                 Screen::AppIcon,
                 root,
                 cx,
@@ -481,6 +623,35 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     |s, v| s.theme = v,
                 ),
             ),
+            row(
+                "icons/search.svg",
+                tr("Zoom", "Масштаб"),
+                zoom_control(root, cx),
+            ),
+            row(
+                "icons/set_dock.svg",
+                tr("Dock width", "Ширина дока"),
+                choice(
+                    "set-dock",
+                    &[
+                        (Dock::Normal, tr("Normal", "Обычный")),
+                        (Dock::Wide, tr("Wide", "Широкий")),
+                    ],
+                    s.dock,
+                    root,
+                    cx,
+                    |s, v| s.dock = v,
+                ),
+            ),
+        ],
+        None,
+        root,
+        cx,
+    );
+    let titlebar = section(
+        Some(tr("Title bar", "Заголовок окна")),
+        true,
+        vec![
             row(
                 "icons/set_buttons.svg",
                 tr("Window buttons", "Кнопки окна"),
@@ -510,37 +681,43 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             ),
             row(
                 "icons/logo.svg",
-                tr("Logo in top bar", "Лого в верхнем баре"),
+                tr("Logo", "Логотип"),
                 toggle("set-logo", s.titlebar.show_logo, root, cx, |s, v| {
                     s.titlebar.show_logo = v
                 }),
             ),
             row(
-                "icons/set_dock.svg",
-                tr("Dock width", "Ширина дока"),
-                choice(
-                    "set-dock",
-                    &[
-                        (Dock::Normal, tr("Normal", "Обычный")),
-                        (Dock::Wide, tr("Wide", "Широкий")),
-                    ],
-                    s.dock,
-                    root,
-                    cx,
-                    |s, v| s.dock = v,
-                ),
+                "icons/feed.svg",
+                tr("Feed tab", "Вкладка «Лента»"),
+                toggle("set-feed", s.titlebar.show_feed, root, cx, |s, v| {
+                    s.titlebar.show_feed = v
+                }),
             ),
             row(
-                "icons/set_streamer.svg",
-                tr("Streamer mode", "Режим стримера"),
-                toggle("set-streamer", s.general.streamer_mode, root, cx, |s, v| {
-                    s.general.streamer_mode = v
+                "icons/heart.svg",
+                tr("Likes tab", "Вкладка «Лайки»"),
+                toggle("set-likes", s.titlebar.show_likes, root, cx, |s, v| {
+                    s.titlebar.show_likes = v
                 }),
             ),
         ],
+        None,
+        root,
+        cx,
+    );
+    let privacy = section(
+        Some(tr("Privacy", "Приватность")),
+        true,
+        vec![row(
+            "icons/set_streamer.svg",
+            tr("Streamer mode", "Режим стримера"),
+            toggle("set-streamer", s.general.streamer_mode, root, cx, |s, v| {
+                s.general.streamer_mode = v
+            }),
+        )],
         Some(tr(
-            "Streamer mode hides the window from screen sharing and recordings.",
-            "Режим стримера скрывает окно при демонстрации экрана и записи.",
+            "Hides the window from screen sharing and recordings.",
+            "Скрывает окно при демонстрации экрана и записи.",
         )),
         root,
         cx,
@@ -637,7 +814,10 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         .gap(px(22.))
         .child(large(tr("Settings", "Настройки")))
         .child(general)
+        .child(playback)
         .child(appearance)
+        .child(titlebar)
+        .child(privacy)
         .child(integrations)
         .child(footer)
         .into_any_element()
@@ -1216,7 +1396,10 @@ pub fn panel(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .relative()
         .size_full()
         .rounded(px(RADIUS))
-        .child(glass(RADIUS, 0.))
+        .bg(theme::fade(
+            theme::mix(theme::bg(), theme::card(), 0.4),
+            0.97,
+        ))
         .border_1()
         .border_color(theme::stroke())
         .shadow(vec![gpui::BoxShadow {

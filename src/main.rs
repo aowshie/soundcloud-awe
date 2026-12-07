@@ -16,6 +16,7 @@ mod tray;
 mod ui;
 mod update;
 mod web;
+mod widget;
 
 use gpui::{
     App, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,

@@ -54,6 +54,7 @@ pub struct WindowsWindowState {
     pub appearance: Cell<WindowAppearance>,
     pub background_appearance: Cell<WindowBackgroundAppearance>,
     pub scale_factor: Cell<f32>,
+    pub zoom: Cell<f32>,
     pub restore_from_minimized: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
 
     pub callbacks: Callbacks,
@@ -170,6 +171,7 @@ impl WindowsWindowState {
             appearance: Cell::new(appearance),
             background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
             scale_factor: Cell::new(scale_factor),
+            zoom: Cell::new(1.),
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
             callbacks,
@@ -699,6 +701,28 @@ impl PlatformWindow for WindowsWindow {
 
     fn scale_factor(&self) -> f32 {
         self.state.scale_factor.get()
+    }
+
+    fn set_zoom(&self, zoom: f32) {
+        let zoom = zoom.clamp(0.25, 5.);
+        let old_zoom = self.state.zoom.get();
+        if (old_zoom - zoom).abs() < f32::EPSILON {
+            return;
+        }
+        let old_scale = self.state.scale_factor.get();
+        let scale = old_scale / old_zoom * zoom;
+        let ratio = old_scale / scale;
+        self.state.zoom.set(zoom);
+        self.state.scale_factor.set(scale);
+        self.state.direct_manipulation.set_scale_factor(scale);
+        let origin = self.state.origin.get();
+        self.state
+            .origin
+            .set(point(origin.x * ratio, origin.y * ratio));
+        let size = self.state.logical_size.get();
+        self.state
+            .logical_size
+            .set(gpui::size(size.width * ratio, size.height * ratio));
     }
 
     fn appearance(&self) -> WindowAppearance {

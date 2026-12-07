@@ -4,7 +4,9 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::widget::Widget;
 
 use rodio::{ChannelCount, DeviceSinkBuilder, Player, SampleRate, Source};
 use symphonia::core::codecs::CodecParameters;
@@ -20,6 +22,7 @@ const BUFFER_SECONDS: usize = 6;
 const CHUNK: usize = 4096;
 const FETCH_ATTEMPTS: usize = 3;
 const TICK: Duration = Duration::from_millis(10);
+const WEB_IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Status {
@@ -44,6 +47,8 @@ enum Command {
 pub struct Audio {
     commands: Sender<Command>,
     status: Arc<Mutex<Status>>,
+    web: std::cell::RefCell<Web>,
+    volume: std::cell::Cell<f32>,
 }
 
 impl Audio {
@@ -54,19 +59,64 @@ impl Audio {
         let _ = std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || run(receiver, shared));
-        Self { commands, status }
+        Self {
+            commands,
+            status,
+            web: Default::default(),
+            volume: std::cell::Cell::new(1.),
+        }
     }
 
     pub fn load(&self, hls: Arc<Hls>, position_ms: u64, head: Vec<Vec<u8>>) {
+        self.web.take();
         let _ = self.commands.send(Command::Load(hls, position_ms, head));
     }
 
+    pub fn load_web(&self, track_id: u64, position_ms: u64) {
+        let _ = self.commands.send(Command::Stop);
+        let mut web = self.web.borrow_mut();
+        web.track = track_id;
+        web.parked = None;
+        web.paused = None;
+        if web
+            .widget
+            .as_ref()
+            .is_some_and(|widget| widget.load(track_id, position_ms))
+        {
+            return;
+        }
+        web.widget.take();
+        web.widget = Some(Widget::open(track_id, position_ms, self.volume.get()));
+    }
+
     pub fn pause(&self) {
+        let mut web = self.web.borrow_mut();
+        if web.active() {
+            if let Some(widget) = &web.widget {
+                widget.pause();
+                web.paused = Some(Instant::now());
+            }
+            return;
+        }
+        drop(web);
         self.mark_playing(false);
         let _ = self.commands.send(Command::Pause);
     }
 
     pub fn resume(&self) {
+        let mut web = self.web.borrow_mut();
+        if let Some(parked) = web.parked.take() {
+            let track = web.track;
+            drop(web);
+            self.load_web(track, parked.position_ms);
+            return;
+        }
+        if let Some(widget) = &web.widget {
+            widget.play();
+            web.paused = None;
+            return;
+        }
+        drop(web);
         self.mark_playing(true);
         let _ = self.commands.send(Command::Resume);
     }
@@ -81,19 +131,93 @@ impl Audio {
     }
 
     pub fn seek(&self, position_ms: u64) {
+        let mut web = self.web.borrow_mut();
+        if let Some(parked) = web.parked.as_mut() {
+            let ended = parked.ended;
+            parked.position_ms = position_ms;
+            parked.ended = false;
+            if ended {
+                let track = web.track;
+                drop(web);
+                self.load_web(track, position_ms);
+            }
+            return;
+        }
+        if let Some(widget) = &web.widget {
+            widget.seek(position_ms);
+            return;
+        }
+        drop(web);
         let _ = self.commands.send(Command::Seek(position_ms));
     }
 
     pub fn stop(&self) {
+        let mut web = self.web.borrow_mut();
+        web.parked = None;
+        match web.widget.as_ref() {
+            Some(widget) if widget.ready() => {
+                widget.stop();
+                web.paused = Some(Instant::now());
+            }
+            Some(_) => drop(web.widget.take()),
+            None => {}
+        }
+        drop(web);
         let _ = self.commands.send(Command::Stop);
     }
 
+    pub fn tick(&self) {
+        let mut web = self.web.borrow_mut();
+        let idle = web.paused.is_some_and(|at| at.elapsed() > WEB_IDLE);
+        if !idle {
+            return;
+        }
+        web.paused = None;
+        if let Some(widget) = web.widget.take() {
+            let status = widget.status();
+            if status.loaded && !status.failed {
+                web.parked = Some(Status {
+                    playing: false,
+                    buffering: false,
+                    ..status
+                });
+            }
+        }
+    }
+
     pub fn set_volume(&self, volume: f32) {
-        let _ = self.commands.send(Command::Volume(volume.clamp(0., 1.)));
+        let volume = volume.clamp(0., 1.);
+        self.volume.set(volume);
+        if let Some(widget) = &self.web.borrow().widget {
+            widget.volume(volume);
+        }
+        let _ = self.commands.send(Command::Volume(volume));
     }
 
     pub fn status(&self) -> Status {
+        let web = self.web.borrow();
+        if let Some(parked) = web.parked {
+            return parked;
+        }
+        if let Some(widget) = &web.widget {
+            return widget.status();
+        }
+        drop(web);
         self.status.lock().map(|status| *status).unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct Web {
+    widget: Option<Widget>,
+    track: u64,
+    paused: Option<Instant>,
+    parked: Option<Status>,
+}
+
+impl Web {
+    fn active(&self) -> bool {
+        self.widget.is_some() || self.parked.is_some()
     }
 }
 
@@ -253,6 +377,9 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                     Command::Stop => {
                         if let Some(playback) = current.take() {
                             playback.queue.cancel();
+                        }
+                        if let Some(player) = &player {
+                            player.clear();
                         }
                         None
                     }
