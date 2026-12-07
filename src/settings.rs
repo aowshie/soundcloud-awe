@@ -172,6 +172,7 @@ pub struct Settings {
     pub titlebar: Titlebar,
     pub dock: Dock,
     pub discord: Discord,
+    pub volume: Option<f32>,
 }
 
 const LIMIT: u64 = 256 * 1024;

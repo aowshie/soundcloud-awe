@@ -23,8 +23,9 @@ pub fn render(
     let fades = &root.fades;
     let page = root.page;
     let back = !root.history.is_empty() && !matches!(page, Page::Home | Page::Feed | Page::Likes);
-    let account = account(account_state, fades, root.bell_hovered.clone(), cx);
     let left = root.settings.titlebar.buttons_side == crate::settings::Side::Left;
+    let room = if left { 12. } else { 96. };
+    let account = account(account_state, room, fades, root.bell_hovered.clone(), cx);
     let controls = window_controls(
         window,
         fades,
@@ -205,10 +206,12 @@ pub struct Account {
     pub user_id: Option<u64>,
     pub signed_in: bool,
     pub avatar: Option<Arc<gpui::RenderImage>>,
+    pub menu: bool,
 }
 
 fn account(
     account: Account,
+    room: f32,
     fades: &Fades,
     bell: std::rc::Rc<std::cell::Cell<bool>>,
     cx: &mut Context<Root>,
@@ -256,31 +259,44 @@ fn account(
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
     )
     .child(
-        fades
-            .pressable(div().id("profile"), "profile")
-            .opacity(fades.dim("profile"))
-            .size(px(CONTROL))
-            .rounded_full()
-            .bg(theme::card())
-            .border_1()
-            .border_color(theme::stroke())
-            .cursor_pointer()
-            .occlude()
-            .border_color(theme::mix(
-                theme::stroke(),
-                theme::fg_3(),
-                fades.value("profile"),
-            ))
-            .on_hover(fades.hover("profile"))
-            .overflow_hidden()
-            .when_some(account.user_id, |el, id| {
-                el.on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)),
-                )
-            })
-            .when_some(account.avatar, |el, avatar| {
-                el.child(img(avatar).size_full().rounded_full())
-            }),
+        div()
+            .relative()
+            .child(
+                fades
+                    .pressable(div().id("profile"), "profile")
+                    .opacity(fades.dim("profile"))
+                    .size(px(CONTROL))
+                    .rounded_full()
+                    .bg(theme::card())
+                    .border_1()
+                    .border_color(theme::stroke())
+                    .cursor_pointer()
+                    .occlude()
+                    .border_color(theme::mix(
+                        theme::stroke(),
+                        theme::fg_3(),
+                        fades.value("profile"),
+                    ))
+                    .on_hover(fades.hover("profile"))
+                    .overflow_hidden()
+                    .when_some(account.user_id, |el, id| {
+                        el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open(Page::User(id), cx)
+                        }))
+                    })
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.profile_menu = !this.profile_menu;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .when_some(account.avatar, |el, avatar| {
+                        el.child(img(avatar).size_full().rounded_full())
+                    }),
+            )
+            .when(account.menu, |el| el.child(profile_menu(room, fades, cx))),
     )
     .into_any_element()
 }
@@ -303,12 +319,10 @@ fn update(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             .mr(px(8. * appear))
             .opacity(appear * if installing { 0.55 } else { 1. })
             .child(
-                round_button("update", "icons/update.svg", &root.fades)
-                    .when(!installing, |el| {
-                        el.on_hover(root.fades.hover("update")).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| this.update_action(cx),
-                        ))
-                    }),
+                round_button("update", "icons/update.svg", &root.fades).when(!installing, |el| {
+                    el.on_hover(root.fades.hover("update"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.update_action(cx)))
+                }),
             )
             .child(
                 div()
@@ -323,6 +337,51 @@ fn update(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
+}
+
+const PROFILE_MENU: f32 = 120.;
+
+fn profile_menu(room: f32, fades: &Fades, cx: &mut Context<Root>) -> impl IntoElement {
+    let item = "log-out";
+    let hover = fades.value(item);
+    let overhang = ((PROFILE_MENU - CONTROL) / 2.).min((room - 8.).max(0.));
+    gpui::deferred(
+        div()
+            .id("profile-menu")
+            .absolute()
+            .top(px(CONTROL + 8.))
+            .left(px(CONTROL - PROFILE_MENU + overhang))
+            .w(px(PROFILE_MENU))
+            .p(px(6.))
+            .rounded(px(14.))
+            .overflow_hidden()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.profile_menu = false;
+                cx.notify();
+            }))
+            .child(glass(14., 0.))
+            .child(
+                fades
+                    .pressable(div().id(item), item)
+                    .relative()
+                    .h(px(32.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
+                    .bg(theme::mix(theme::clear(), theme::glass_hover(), hover))
+                    .on_hover(fades.hover(item))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.sign_out(cx)))
+                    .child(crate::i18n::tr("Log out")),
+            ),
+    )
+    .with_priority(1)
 }
 
 fn round_button(id: &'static str, path: &'static str, fades: &Fades) -> gpui::Stateful<gpui::Div> {

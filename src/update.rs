@@ -107,6 +107,14 @@ pub fn download(update: &Update) -> Result<PathBuf, String> {
         .map_err(|err| err.to_string())?;
     key.verify(&bytes, &signature, true)
         .map_err(|_| "Signature check failed".to_string())?;
+    let signed = format!("version:{}", update.version);
+    if !signature
+        .trusted_comment()
+        .split_whitespace()
+        .any(|part| part == signed)
+    {
+        return Err("Signature does not cover this version".into());
+    }
     let safe: String = update
         .version
         .chars()

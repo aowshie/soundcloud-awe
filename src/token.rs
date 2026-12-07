@@ -32,6 +32,12 @@ pub fn load_cookie() -> Option<String> {
     valid_cookie(&cookie).then_some(cookie)
 }
 
+pub fn forget_cookie() {
+    if let Ok(entry) = keyring::Entry::new(SERVICE, COOKIE) {
+        let _ = entry.delete_credential();
+    }
+}
+
 pub fn save_cookie(cookie: &str) {
     if let Ok(entry) = keyring::Entry::new(SERVICE, COOKIE) {
         let _ = entry.set_password(cookie);

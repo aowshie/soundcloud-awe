@@ -1,4 +1,4 @@
-mod captcha;
+mod action;
 mod connect;
 mod cover;
 mod fade;
@@ -26,8 +26,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, AnyWindowHandle, Bounds, Context, IntoElement, Pixels, Render, RenderImage, Window,
-    div, img, prelude::*, px,
+    AnyElement, Bounds, Context, IntoElement, Pixels, Render, RenderImage, Window, div, img,
+    prelude::*, px,
 };
 
 use crate::api::{self, ApiError, Item, Library, Session};
@@ -239,10 +239,8 @@ pub struct Root {
     scale: f32,
     requested: HashSet<String>,
     image_failures: HashMap<String, u8>,
-    sign_in_window: Option<AnyWindowHandle>,
-    captcha_window: Option<AnyWindowHandle>,
+    sign_in_window: Option<crate::web::Control>,
     prefetched: HashMap<u64, Prefetched>,
-    pending: Option<(Pending, Bounds<Pixels>)>,
     waves: HashMap<String, Arc<Vec<f32>>>,
     comment: Comment,
     copied: Option<u64>,
@@ -286,6 +284,7 @@ pub struct Root {
     notice_popup: bool,
     notice_filter: Option<api::Notice>,
     filter_menu: bool,
+    profile_menu: bool,
     bell_hovered: Rc<Cell<bool>>,
     title_copied: bool,
     track_view: Option<TrackView>,
@@ -308,12 +307,6 @@ struct Prefetched {
     at: Instant,
     hls: Arc<api::Hls>,
     head: Vec<Vec<u8>>,
-}
-
-enum Pending {
-    Like(u64, u64, bool),
-    Comment(u64, String, u64),
-    Follow(u64, bool),
 }
 
 pub struct WaveScrub {
@@ -364,8 +357,6 @@ impl Root {
             requested: HashSet::new(),
             image_failures: HashMap::new(),
             sign_in_window: None,
-            captcha_window: None,
-            pending: None,
             waves: HashMap::new(),
             comment: Comment {
                 input: cx.new(|cx| {
@@ -387,7 +378,7 @@ impl Root {
             scrub: None,
             shuffle: false,
             repeat: Repeat::Off,
-            volume: volume::Volume::default(),
+            volume: volume::Volume::new(None),
             fades: fade::Fades::default(),
             home_scroll: scroll::Smooth::default(),
             shelf_scrolls: std::cell::RefCell::new(HashMap::new()),
@@ -427,6 +418,7 @@ impl Root {
             notice_popup: false,
             notice_filter: None,
             filter_menu: false,
+            profile_menu: false,
             bell_hovered: Rc::new(Cell::new(false)),
             title_copied: false,
             track_view: None,
@@ -446,6 +438,8 @@ impl Root {
             placeholders: None,
             field_hovered: Rc::new(Cell::new(false)),
         };
+        root.volume = volume::Volume::new(root.settings.volume);
+        root.restore_volume();
         root.load(cx);
         root.watch_audio(cx);
         root.apply_settings();
@@ -902,29 +896,20 @@ impl Root {
             self.library.followings.remove(&user);
         }
         cx.notify();
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { session.set_follow(user, follow) })
-                .await;
-            if let Err(error) = result {
-                this.update(cx, |this, cx| {
+        self.perform(
+            move |session| session.follow_action(user, follow),
+            parent,
+            cx,
+            move |this, done, _| {
+                if !done {
                     if follow {
                         this.library.followings.remove(&user);
                     } else {
                         this.library.followings.insert(user);
                     }
-                    if let ApiError::Captcha(url) = error {
-                        this.pending = Some((Pending::Follow(user, follow), parent));
-                        this.show_captcha(url, parent, cx);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
+                }
+            },
+        );
     }
 
     fn refresh_suggested(&mut self, cx: &mut Context<Self>) {
@@ -1247,7 +1232,11 @@ impl Root {
         }
         let Some((tab, next)) = self.user_view.as_ref().and_then(|view| {
             (!view.more && !view.tab_loading)
-                .then(|| view.next.get(&view.tab).map(|next| (view.tab, next.clone())))
+                .then(|| {
+                    view.next
+                        .get(&view.tab)
+                        .map(|next| (view.tab, next.clone()))
+                })
                 .flatten()
         }) else {
             return;
@@ -1753,62 +1742,77 @@ impl Root {
             self.library.liked.remove(&track);
         }
         cx.notify();
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { session.set_like(user, track, liked) })
-                .await;
-            if let Err(error) = result {
-                this.update(cx, |this, cx| {
+        self.perform(
+            move |session| session.like_action(user, track, liked),
+            parent,
+            cx,
+            move |this, done, _| {
+                if !done {
                     if liked {
                         this.library.liked.remove(&track);
                     } else {
                         this.library.liked.insert(track);
                     }
-                    if let ApiError::Captcha(url) = error {
-                        this.pending = Some((Pending::Like(user, track, liked), parent));
-                        this.show_captcha(url, parent, cx);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
+                }
+            },
+        );
     }
 
-    fn show_captcha(&mut self, url: String, parent: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if let Some(handle) = self.captcha_window.take() {
-            handle
-                .update(cx, |_, window, _| window.remove_window())
-                .ok();
-        }
-        let task = captcha::open(cx.weak_entity(), url, parent, cx);
+    fn perform(
+        &mut self,
+        build: impl FnOnce(&Session) -> Result<api::Action, ApiError> + Send + 'static,
+        parent: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+        finish: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
+        let session = self.session.clone();
         cx.spawn(async move |this, cx| {
-            if let Ok(handle) = task.await {
-                this.update(cx, |this, _| this.captcha_window = Some(handle.into()))
-                    .ok();
-            }
+            let action = cx
+                .background_executor()
+                .spawn(async move { build(&session) })
+                .await;
+            this.update(cx, |this, cx| {
+                let opened = action
+                    .ok()
+                    .and_then(|action| action::open(&action, parent, this.scale));
+                match opened {
+                    Some((_, events)) => Self::watch_web(events, cx, move |this, found, cx| {
+                        finish(this, found.as_deref() == Some("ok"), cx)
+                    }),
+                    None => {
+                        finish(this, false, cx);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn captcha_solved(&mut self, cookie: String, cx: &mut Context<Self>) {
-        self.captcha_window = None;
-        self.session.set_cookie(cookie, true);
-        match self.pending.take() {
-            Some((Pending::Like(user, track, liked), parent)) => {
-                self.send_like(user, track, liked, parent, cx)
+    fn watch_web(
+        events: std::sync::mpsc::Receiver<crate::web::Event>,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Option<String>, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let mut found = None;
+            loop {
+                cx.background_executor().timer(sign_in::POLL).await;
+                match events.try_recv() {
+                    Ok(crate::web::Event::Found(value)) => found = Some(value),
+                    Ok(crate::web::Event::Closed)
+                    | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
             }
-            Some((Pending::Comment(track, body, at), parent)) => {
-                self.send_comment(track, body, at, parent, cx)
-            }
-            Some((Pending::Follow(user, follow), parent)) => {
-                self.send_follow(user, follow, parent, cx)
-            }
-            None => {}
-        }
+            this.update(cx, |this, cx| {
+                done(this, found, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn previous(&mut self, cx: &mut Context<Self>) {
@@ -1869,31 +1873,28 @@ impl Root {
     }
 
     fn sign_in(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if let Some(handle) = self.sign_in_window
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
+        if let Some(control) = &self.sign_in_window {
+            control.activate();
             return;
         }
-        let task = sign_in::open(cx.weak_entity(), window.bounds(), cx);
-        cx.spawn(async move |this, cx| {
-            if let Ok(handle) = task.await {
-                this.update(cx, |this, _| this.sign_in_window = Some(handle.into()))
-                    .ok();
+        let (control, events) = sign_in::open(window.bounds(), window.scale_factor());
+        self.sign_in_window = Some(control);
+        Self::watch_web(events, cx, |this, found, cx| {
+            this.sign_in_window = None;
+            if let Some(token) = found {
+                this.signed_in(token, cx);
             }
-        })
-        .detach();
+        });
     }
 
     fn signed_in(&mut self, token: String, cx: &mut Context<Self>) {
         token::save(&token);
-        self.sign_in_window = None;
         self.session = Arc::new(Session::new(Some(token)));
         self.load(cx);
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.profile_menu = false;
         token::forget();
         self.session = Arc::new(Session::new(None));
         self.page = Page::Home;
@@ -2478,46 +2479,33 @@ impl Root {
     ) {
         self.comment.sending = true;
         cx.notify();
-        let session = self.session.clone();
-        let text = body.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { session.post_comment(track, &text, at) })
-                .await;
-            this.update(cx, |this, cx| {
+        self.perform(
+            move |session| session.comment_action(track, &body, at),
+            parent,
+            cx,
+            move |this, done, cx| {
                 this.comment.sending = false;
-                match result {
-                    Ok(()) => {
-                        if this.comment.track == Some(track) {
-                            this.comment.input.update(cx, |input, cx| input.clear(cx));
-                        }
-                        for item in &mut this.library.feed {
-                            if item.track_id == Some(track) {
-                                item.comments = Some(item.comments.unwrap_or(0) + 1);
-                            }
-                        }
-                        if let Some(detail) = this
-                            .track_view
-                            .as_mut()
-                            .and_then(|view| view.detail.as_mut())
-                            .filter(|detail| detail.item.track_id == Some(track))
-                        {
-                            detail.item.comments = Some(detail.item.comments.unwrap_or(0) + 1);
-                        }
-                        this.reload_comments(track, cx);
+                if done {
+                    if this.comment.track == Some(track) {
+                        this.comment.input.update(cx, |input, cx| input.clear(cx));
                     }
-                    Err(ApiError::Captcha(url)) => {
-                        this.pending = Some((Pending::Comment(track, body, at), parent));
-                        this.show_captcha(url, parent, cx);
+                    for item in &mut this.library.feed {
+                        if item.track_id == Some(track) {
+                            item.comments = Some(item.comments.unwrap_or(0) + 1);
+                        }
                     }
-                    Err(_) => {}
+                    if let Some(detail) = this
+                        .track_view
+                        .as_mut()
+                        .and_then(|view| view.detail.as_mut())
+                        .filter(|detail| detail.item.track_id == Some(track))
+                    {
+                        detail.item.comments = Some(detail.item.comments.unwrap_or(0) + 1);
+                    }
+                    this.reload_comments(track, cx);
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     fn page_content(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
@@ -2604,6 +2592,7 @@ impl Render for Root {
             user_id: self.library.user_id,
             signed_in: self.signed_in_now(),
             avatar: self.image(self.library.avatar.as_ref(), 32.),
+            menu: self.profile_menu,
         };
         div()
             .size_full()

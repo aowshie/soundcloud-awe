@@ -52,6 +52,7 @@ pub fn tr(text: &'static str) -> &'static str {
         "No notifications yet." => "Уведомлений пока нет.",
         "View all notifications" => "Все уведомления",
         "Sign in" => "Войти",
+        "Log out" => "Выйти",
         "Likes" => "Лайки",
         "Reposts" => "Репосты",
         "Playlists" => "Плейлисты",

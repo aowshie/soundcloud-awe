@@ -59,8 +59,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           SETUP: ${{ steps.installer.outputs.setup }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          npx --yes @tauri-apps/cli@2 signer sign $env:SETUP
+          npx --yes @tauri-apps/cli@2.13.0 signer sign --app-version $env:VERSION $env:SETUP
           if ($LASTEXITCODE -ne 0 -or !(Test-Path "$env:SETUP.sig")) { throw 'Signing failed.' }
 
       - name: Write updater manifest
@@ -79,6 +80,9 @@ jobs:
           $lines = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signature)) -split '\r?\n'
           if ([Convert]::ToHexString([Convert]::FromBase64String($lines[1]), 2, 8) -ne $keyId) {
             throw 'The installer must be signed with the key the app trusts.'
+          }
+          if ("version:$env:VERSION" -cnotin ($lines[2] -split '\s+')) {
+            throw "The signature must cover version $env:VERSION."
           }
           $platform = [ordered]@{
             signature = $signature

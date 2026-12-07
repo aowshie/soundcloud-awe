@@ -249,8 +249,12 @@ fn section(
     let closed = title.is_some_and(|title| root.settings_closed.contains(title));
     let open_key = format!("section-open-{}", title.unwrap_or(""));
     let open_target = if closed { 0. } else { 1. };
-    root.fades
-        .glide(open_key.clone(), open_target, Duration::from_millis(260), open_target);
+    root.fades.glide(
+        open_key.clone(),
+        open_target,
+        Duration::from_millis(260),
+        open_target,
+    );
     let open = root.fades.value_or(&open_key, open_target);
     let count = rows.len();
     let rows: Vec<AnyElement> = rows

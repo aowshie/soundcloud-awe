@@ -61,7 +61,9 @@ fn bgra(mut image: RgbaImage) -> RgbaImage {
 
 pub fn ambient(bytes: &[u8]) -> Option<(Arc<RenderImage>, Arc<RenderImage>)> {
     let source = decode(bytes)?;
-    let small = source.resize_exact(40, 40, FilterType::Triangle).into_rgba8();
+    let small = source
+        .resize_exact(40, 40, FilterType::Triangle)
+        .into_rgba8();
     let soft = image::imageops::blur(&small, 5.);
     let wide = image::imageops::resize(&soft, 160, 160, FilterType::Triangle);
     let turned = image::imageops::flip_horizontal(&image::imageops::rotate180(&wide));

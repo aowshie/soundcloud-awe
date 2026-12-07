@@ -526,7 +526,11 @@ fn heading_text(text: String) -> impl IntoElement {
 const MARK: f32 = 16.;
 const MARK_BUBBLE: f32 = 260.;
 
-fn wave_marks(item: &Item, timed: &[crate::api::CommentEntry], root: &Root) -> Option<gpui::AnyElement> {
+fn wave_marks(
+    item: &Item,
+    timed: &[crate::api::CommentEntry],
+    root: &Root,
+) -> Option<gpui::AnyElement> {
     let duration = item.duration_ms;
     if duration == 0 || timed.is_empty() {
         return None;
@@ -573,7 +577,11 @@ fn wave_marks(item: &Item, timed: &[crate::api::CommentEntry], root: &Root) -> O
                 .border_1()
                 .border_color(theme::mix(theme::bg(), theme::fg(), shown))
                 .on_hover(root.fades.hover(key))
-                .child(artwork(root.image(comment.avatar.as_ref(), MARK), MARK - 2., (MARK - 2.) / 2.))
+                .child(artwork(
+                    root.image(comment.avatar.as_ref(), MARK),
+                    MARK - 2.,
+                    (MARK - 2.) / 2.,
+                ))
                 .when(shown > 0.01, |el| {
                     el.child(
                         gpui::deferred(
@@ -627,7 +635,13 @@ fn wave_marks(item: &Item, timed: &[crate::api::CommentEntry], root: &Root) -> O
             break;
         }
     }
-    Some(div().absolute().inset_0().children(marks).into_any_element())
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .children(marks)
+            .into_any_element(),
+    )
 }
 
 fn likers_line(
@@ -664,9 +678,9 @@ fn likers_line(
                 .border_color(theme::mix(theme::stroke(), theme::fg_3(), hover))
                 .opacity(root.fades.dim("likers-avatar"))
                 .on_hover(root.fades.hover("likers-avatar"))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open(Page::User(id), cx)
-                }))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)),
+                )
                 .child(artwork(root.image(first.avatar.as_ref(), 22.), 22., 11.))
         })
         .child(link_text(
@@ -1079,8 +1093,7 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     )
                 }),
         );
-    let tabs: Vec<(Tab, &'static str)> =
-        Tab::SHOWN.iter().map(|&tab| (tab, tab.label())).collect();
+    let tabs: Vec<(Tab, &'static str)> = Tab::SHOWN.iter().map(|&tab| (tab, tab.label())).collect();
     let bar = segments("user-tab", &tabs, view.tab, root, cx, |this, tab, cx| {
         this.select_tab(tab, cx)
     });
@@ -1489,15 +1502,13 @@ pub fn ambient(url: Option<&String>, root: &Root) -> Option<gpui::AnyElement> {
                 1.7 + 0.15 * (t * 0.041).sin(),
                 3.4,
             ))
-            .child(
-                div().absolute().inset_0().opacity(0.6).child(layer(
-                    back,
-                    -0.25 + 0.25 * (t * 0.062 + 1.3).cos(),
-                    -1.1 + 0.55 * (t * 0.047 + 0.7).sin(),
-                    1.5,
-                    3.2 + 0.3 * (t * 0.037 + 2.1).cos(),
-                )),
-            )
+            .child(div().absolute().inset_0().opacity(0.6).child(layer(
+                back,
+                -0.25 + 0.25 * (t * 0.062 + 1.3).cos(),
+                -1.1 + 0.55 * (t * 0.047 + 0.7).sin(),
+                1.5,
+                3.2 + 0.3 * (t * 0.037 + 2.1).cos(),
+            )))
             .child(
                 div()
                     .absolute()
@@ -1649,19 +1660,23 @@ pub fn set_row(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(div().flex_none().max_w(px(220.)).min_w_0().child(
-                    super::feed::link_text(
-                        format!("{prefix}-artist-{index}"),
-                        item.subtitle.clone(),
-                        item.user_id.map(Page::User),
-                        13.,
-                        18.,
-                        theme::fg_2(),
-                        false,
-                        root,
-                        cx,
-                    ),
-                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(220.))
+                        .min_w_0()
+                        .child(super::feed::link_text(
+                            format!("{prefix}-artist-{index}"),
+                            item.subtitle.clone(),
+                            item.user_id.map(Page::User),
+                            13.,
+                            18.,
+                            theme::fg_2(),
+                            false,
+                            root,
+                            cx,
+                        )),
+                )
                 .child(div().flex_none().text_color(theme::fg_3()).child("\u{b7}"))
                 .child(div().flex_1().min_w_0().child(super::feed::link_text(
                     format!("{prefix}-title-{index}"),
@@ -1669,7 +1684,11 @@ pub fn set_row(
                     root.item_page(item),
                     14.,
                     20.,
-                    if current { theme::accent() } else { theme::fg() },
+                    if current {
+                        theme::accent()
+                    } else {
+                        theme::fg()
+                    },
                     true,
                     root,
                     cx,

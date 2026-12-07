@@ -9,7 +9,7 @@ Pop-Location
 $setup = "$out\SoundCloud_${version}_x64-setup.exe"
 $nsis = Join-Path $env:LOCALAPPDATA 'tauri\NSIS-3.13\makensis.exe'
 & $nsis "/DOUTFILE=$setup" "/DBINARY=$root\target\release\soundcloud.exe" "/DVERSION=$version" "$PSScriptRoot\installer.nsi"
-npx --yes @tauri-apps/cli@2 signer sign $setup
+npx --yes @tauri-apps/cli@2.13.0 signer sign --app-version $version $setup
 $signature = (Get-Content "$setup.sig" -Raw).Trim()
 $name = Split-Path $setup -Leaf
 $feed = [ordered]@{

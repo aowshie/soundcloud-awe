@@ -37,11 +37,14 @@ pub struct Volume {
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
-impl Default for Volume {
-    fn default() -> Self {
+impl Volume {
+    pub fn new(level: Option<f32>) -> Self {
+        let level = level
+            .filter(|level| level.is_finite())
+            .map_or(1., |level| level.clamp(0., 1.));
         Self {
-            level: 1.,
-            restore: 1.,
+            level,
+            restore: if level > 0. { level } else { 1. },
             dragging: false,
             bounds: Rc::new(Cell::new(Bounds::default())),
         }
@@ -61,7 +64,26 @@ impl Root {
         self.fades.tween(MUTED, muted, MUTE, 0.);
         self.volume.level = level;
         self.audio.set_volume(level * level);
+        if !self.volume.dragging {
+            self.store_volume(cx);
+        }
         cx.notify();
+    }
+
+    fn store_volume(&mut self, cx: &mut Context<Self>) {
+        let level = (self.volume.level * 100.).round() / 100.;
+        if self.settings.volume == Some(level) {
+            return;
+        }
+        self.settings.volume = Some(level);
+        self.applied.volume = Some(level);
+        let settings = self.settings.clone();
+        cx.background_spawn(async move { crate::settings::save_latest(settings) })
+            .detach();
+    }
+
+    pub(super) fn restore_volume(&mut self) {
+        self.audio.set_volume(self.volume.level * self.volume.level);
     }
 
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
@@ -90,6 +112,7 @@ impl Root {
     fn release_volume(&mut self, cx: &mut Context<Self>) {
         if self.volume.dragging {
             self.volume.dragging = false;
+            self.store_volume(cx);
             self.fades.tween(PRESS, 0., SETTLE, 0.);
             cx.notify();
         }

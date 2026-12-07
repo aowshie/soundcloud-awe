@@ -13,17 +13,21 @@ const ASSETS: &str = "https://a-v2.sndcdn.com/assets/";
 const PAGE_LIMIT: u64 = 2 * 1024 * 1024;
 const SCRIPT_LIMIT: u64 = 8 * 1024 * 1024;
 const MEDIA_LIMIT: u64 = 16 * 1024 * 1024;
-const CAPTCHA_LIMIT: u64 = 16 * 1024;
 const WAVE_LIMIT: u64 = 512 * 1024;
 const WAVE_POINTS: usize = 480;
-const CAPTCHA_HOST: &str = "https://geo.captcha-delivery.com/captcha/?";
-const URL_MAX: usize = 4096;
 const COOKIE_MAX: usize = 512;
 
 pub struct Session {
     token: Option<String>,
     client_id: Mutex<Option<String>>,
-    datadome: Mutex<Option<String>>,
+}
+
+#[derive(serde::Serialize)]
+pub struct Action {
+    pub method: &'static str,
+    pub url: String,
+    pub body: Option<String>,
+    pub token: String,
 }
 
 #[derive(Debug)]
@@ -33,8 +37,6 @@ pub enum ApiError {
     Status(u16),
     Format,
     NoClientId,
-    Captcha(String),
-    Blocked,
 }
 
 #[derive(Clone)]
@@ -402,7 +404,6 @@ impl Session {
         Self {
             token,
             client_id: Mutex::new(None),
-            datadome: Mutex::new(crate::token::load_cookie()),
         }
     }
 
@@ -619,6 +620,21 @@ impl Session {
         self.graphql(&body).map(|_| ())
     }
 
+    fn protected<B>(
+        &self,
+        request: ureq::RequestBuilder<B>,
+        token: &str,
+    ) -> ureq::RequestBuilder<B> {
+        request
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Accept", "application/json")
+            .header("Origin", SITE)
+            .header("Referer", "https://soundcloud.com/")
+            .header("Authorization", format!("OAuth {token}"))
+    }
+
     fn graphql(&self, body: &serde_json::Value) -> Result<serde_json::Value, ApiError> {
         let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
         let request = self
@@ -706,9 +722,10 @@ impl Session {
         let mut items = Vec::new();
         let mut offset: Option<String> = None;
         for _ in 0..12 {
-            let Ok((page, next)) =
-                self.paged(&format!("/users/{user_id}/likes?limit=200"), offset.as_deref())
-            else {
+            let Ok((page, next)) = self.paged(
+                &format!("/users/{user_id}/likes?limit=200"),
+                offset.as_deref(),
+            ) else {
                 break;
             };
             items.extend(page);
@@ -947,125 +964,55 @@ impl Session {
         })
     }
 
-    pub fn set_follow(&self, user_id: u64, follow: bool) -> Result<(), ApiError> {
-        let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
-        let client_id = self.client_id(None)?;
-        let url = format!("{API}/me/followings/{user_id}?client_id={client_id}&app_locale=en");
-        let agent = http::agent();
-        let request = if follow {
-            self.protected(agent.post(&url), token).send_empty()
-        } else {
-            self.protected(agent.delete(&url).force_send_body(), token)
-                .send_empty()
-        };
-        self.finish(request)
+    pub fn follow_action(&self, user_id: u64, follow: bool) -> Result<Action, ApiError> {
+        let method = if follow { "POST" } else { "DELETE" };
+        self.action(method, &format!("/me/followings/{user_id}"), None)
     }
 
-    pub fn set_like(&self, user_id: u64, track_id: u64, liked: bool) -> Result<(), ApiError> {
-        let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
-        let client_id = self.client_id(None)?;
-        let url = format!(
-            "{API}/users/{user_id}/track_likes/{track_id}?client_id={client_id}&app_locale=en"
-        );
-        let agent = http::agent();
-        let request = if liked {
-            agent.put(&url)
-        } else {
-            agent.delete(&url).force_send_body()
-        };
-        let request = self.protected(request, token);
-        self.finish(request.send_empty())
+    pub fn like_action(
+        &self,
+        user_id: u64,
+        track_id: u64,
+        liked: bool,
+    ) -> Result<Action, ApiError> {
+        let method = if liked { "PUT" } else { "DELETE" };
+        self.action(
+            method,
+            &format!("/users/{user_id}/track_likes/{track_id}"),
+            None,
+        )
     }
 
-    pub fn post_comment(
+    pub fn comment_action(
         &self,
         track_id: u64,
         body: &str,
         timestamp_ms: u64,
-    ) -> Result<(), ApiError> {
-        let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
-        let client_id = self.client_id(None)?;
-        let url = format!("{API}/tracks/{track_id}/comments?client_id={client_id}&app_locale=en");
+    ) -> Result<Action, ApiError> {
         let payload = serde_json::json!({
             "comment": { "body": body, "timestamp": timestamp_ms }
         });
-        let request = self
-            .protected(http::agent().post(&url), token)
-            .header("Content-Type", "application/json");
-        self.finish(request.send(payload.to_string()))
+        self.action(
+            "POST",
+            &format!("/tracks/{track_id}/comments"),
+            Some(payload.to_string()),
+        )
     }
 
-    fn protected<B>(
+    fn action(
         &self,
-        request: ureq::RequestBuilder<B>,
-        token: &str,
-    ) -> ureq::RequestBuilder<B> {
-        let mut request = request
-            .config()
-            .http_status_as_error(false)
-            .build()
-            .header("Accept", "application/json")
-            .header("Origin", SITE)
-            .header("Referer", "https://soundcloud.com/")
-            .header("Authorization", format!("OAuth {token}"));
-        if let Some(cookie) = self.cookie() {
-            request = request.header("Cookie", format!("datadome={cookie}"));
-        }
-        request
-    }
-
-    fn finish(
-        &self,
-        response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-    ) -> Result<(), ApiError> {
-        let mut response = response.map_err(|_| ApiError::Network)?;
-        let status = response.status().as_u16();
-        if (200..300).contains(&status) {
-            return Ok(());
-        }
-        if let Some(cookie) = response
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .find_map(datadome_cookie)
-        {
-            self.set_cookie(cookie, false);
-        }
-        if status == 403 {
-            let body = response
-                .body_mut()
-                .with_config()
-                .limit(CAPTCHA_LIMIT)
-                .read_to_string()
-                .unwrap_or_default();
-            if let Some(url) = captcha_url(&body) {
-                if url.contains("&t=bv") {
-                    return Err(ApiError::Blocked);
-                }
-                return Err(ApiError::Captcha(url));
-            }
-        }
-        Err(match status {
-            401 => ApiError::Unauthorized,
-            code => ApiError::Status(code),
+        method: &'static str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<Action, ApiError> {
+        let token = self.token.clone().ok_or(ApiError::Unauthorized)?;
+        let client_id = self.client_id(None)?;
+        Ok(Action {
+            method,
+            url: format!("{API}{path}?client_id={client_id}&app_locale=en"),
+            body,
+            token,
         })
-    }
-
-    fn cookie(&self) -> Option<String> {
-        self.datadome.lock().ok()?.clone()
-    }
-
-    pub fn set_cookie(&self, cookie: String, persist: bool) {
-        if !valid_cookie(&cookie) {
-            return;
-        }
-        if persist {
-            crate::token::save_cookie(&cookie);
-        }
-        if let Ok(mut slot) = self.datadome.lock() {
-            *slot = Some(cookie);
-        }
     }
 
     fn selections(&self) -> Vec<Shelf> {
@@ -1312,27 +1259,6 @@ fn fetch_image(url: &str) -> Option<(gpui::ImageFormat, Vec<u8>)> {
         .read_to_vec()
         .ok()?;
     Some((format, bytes))
-}
-
-#[derive(Deserialize)]
-struct Challenge {
-    url: String,
-}
-
-fn captcha_url(body: &str) -> Option<String> {
-    let url = serde_json::from_str::<Challenge>(body).ok()?.url;
-    let safe = url.len() <= URL_MAX
-        && url.starts_with(CAPTCHA_HOST)
-        && url
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() && !b"\"\\<>'`".contains(&byte));
-    safe.then_some(url)
-}
-
-pub fn datadome_cookie(text: &str) -> Option<String> {
-    let start = text.find("datadome=")? + "datadome=".len();
-    let value = text[start..].split(';').next()?.trim();
-    valid_cookie(value).then(|| value.to_owned())
 }
 
 pub fn valid_cookie(value: &str) -> bool {
@@ -1761,5 +1687,3 @@ https://p.media-streaming.soundcloud.cloud/a/data001.m4s?x=1
         println!("followers {}", session.followers(me, 5).len());
     }
 }
-
-
