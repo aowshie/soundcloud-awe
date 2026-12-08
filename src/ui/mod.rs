@@ -37,6 +37,7 @@ use crate::thumb::{self, Thumbs};
 use crate::{theme, token};
 
 const IMAGE_WORKERS: usize = 4;
+const UPDATE_COOLDOWN: Duration = Duration::from_secs(30);
 const IMAGE_CAP: usize = 420;
 const AMBIENT_FRAME: Duration = Duration::from_millis(40);
 const HERO_CAP: usize = 12;
@@ -296,6 +297,7 @@ pub struct Root {
     settings: crate::settings::Settings,
     applied: crate::settings::Settings,
     updating: Updating,
+    checked_at: Option<std::time::Instant>,
     settings_open: bool,
     settings_screen: settings::Screen,
     rpc_details: gpui::Entity<input::TextInput>,
@@ -459,6 +461,7 @@ impl Root {
             settings: crate::settings::load(),
             applied: crate::settings::load(),
             updating: Updating::Idle,
+            checked_at: None,
             settings_open: false,
             settings_screen: settings::Screen::Main,
             rpc_details: cx
@@ -493,7 +496,7 @@ impl Root {
             user_view: None,
             search_view: None,
             search_input: cx
-                .new(|cx| input::TextInput::new(crate::i18n::tr("Search"), SEARCH_MAX, cx)),
+                .new(|cx| input::TextInput::new(crate::i18n::tr("Search or paste a link"), SEARCH_MAX, cx)),
             likes_view: None,
             likes_filter: cx
                 .new(|cx| input::TextInput::new(crate::i18n::tr("Find in likes"), SEARCH_MAX, cx)),
@@ -1653,6 +1656,36 @@ impl Root {
         }
         window.focus(&self.focus, cx);
         self.search_input.update(cx, |input, cx| input.clear(cx));
+        if api::soundcloud_link(&query).is_some() {
+            self.open_link(query, cx);
+            return;
+        }
+        self.search_for(query, cx);
+    }
+
+    fn open_link(&mut self, url: String, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let request = url.clone();
+        cx.spawn(async move |this, cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { session.resolve(&request) })
+                .await;
+            this.update(cx, |this, cx| {
+                let page = match resolved {
+                    Ok(api::Resolved::Track(id)) => Page::Track(id),
+                    Ok(api::Resolved::User(id)) => Page::User(id),
+                    Ok(api::Resolved::Playlist(urn)) => this.playlist_page(&urn),
+                    Err(_) => return this.search_for(url, cx),
+                };
+                this.open(page, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         self.search_view = Some(SearchView {
             query: query.clone(),
             scope: Scope::All,
@@ -2743,7 +2776,7 @@ impl Root {
         }
         self.placeholders = Some(russian);
         self.search_input.update(cx, |input, _| {
-            input.set_placeholder(crate::i18n::tr("Search"))
+            input.set_placeholder(crate::i18n::tr("Search or paste a link"))
         });
         self.comment.input.update(cx, |input, _| {
             input.set_placeholder(crate::i18n::tr("Write a comment"))
@@ -2843,6 +2876,13 @@ impl Root {
         match std::mem::replace(&mut self.updating, Updating::Idle) {
             Updating::Available(update) => self.install_update(update, cx),
             state @ (Updating::Checking | Updating::Installing) => self.updating = state,
+            state @ (Updating::Latest | Updating::Failed)
+                if self
+                    .checked_at
+                    .is_some_and(|at| at.elapsed() < UPDATE_COOLDOWN) =>
+            {
+                self.updating = state
+            }
             _ => self.check_update(false, cx),
         }
         cx.notify();
@@ -2850,6 +2890,7 @@ impl Root {
 
     fn check_update(&mut self, quiet: bool, cx: &mut Context<Self>) {
         self.updating = Updating::Checking;
+        self.checked_at = Some(std::time::Instant::now());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()

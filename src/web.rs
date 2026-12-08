@@ -288,6 +288,7 @@ fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
     let raw = hwnd.0 as isize;
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_incognito(true)
+        .with_focused(!spec.hidden)
         .with_bounds(client(hwnd));
     let builder = if spec.lean {
         builder.with_additional_browser_args(LEAN_ARGS)

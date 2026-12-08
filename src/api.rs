@@ -1124,6 +1124,32 @@ impl Session {
             .unwrap_or_default()
     }
 
+    pub fn resolve(&self, url: &str) -> Result<Resolved, ApiError> {
+        let mut url = soundcloud_link(url).ok_or(ApiError::Format)?;
+        if url.starts_with("https://on.soundcloud.com/") {
+            use ureq::ResponseExt;
+            let response = http::agent()
+                .get(&url)
+                .call()
+                .map_err(|_| ApiError::Network)?;
+            url = soundcloud_link(&response.get_uri().to_string())
+                .filter(|target| target.starts_with("https://soundcloud.com/"))
+                .ok_or(ApiError::Format)?;
+        }
+        let raw: RawResolved = self.get(&format!("/resolve?url={}", encode(&url)))?;
+        match (raw.kind.as_deref(), raw.id) {
+            (Some("track"), Some(id)) => Ok(Resolved::Track(id)),
+            (Some("user"), Some(id)) => Ok(Resolved::User(id)),
+            (Some("playlist"), id) => raw
+                .urn
+                .map(|urn| clean(&urn, 96))
+                .or_else(|| id.map(|id| format!("soundcloud:playlists:{id}")))
+                .map(Resolved::Playlist)
+                .ok_or(ApiError::Format),
+            _ => Err(ApiError::Format),
+        }
+    }
+
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let client_id = self.client_id(None)?;
         match self.request(path, &client_id) {
@@ -1563,6 +1589,48 @@ fn clean_block(text: String, max_chars: usize) -> String {
         .to_owned()
 }
 
+pub enum Resolved {
+    Track(u64),
+    User(u64),
+    Playlist(String),
+}
+
+#[derive(Deserialize)]
+struct RawResolved {
+    kind: Option<String>,
+    id: Option<u64>,
+    urn: Option<String>,
+}
+
+const LINK_MAX: usize = 400;
+
+pub fn soundcloud_link(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.len() > LINK_MAX || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))
+        .unwrap_or(text);
+    let (host, path) = rest.split_once('/')?;
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    if path.is_empty()
+        || !path.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'%' | b'~')
+        })
+    {
+        return None;
+    }
+    match host.to_ascii_lowercase().as_str() {
+        "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" => {
+            Some(format!("https://soundcloud.com/{path}"))
+        }
+        "on.soundcloud.com" => Some(format!("https://on.soundcloud.com/{path}")),
+        _ => None,
+    }
+}
+
 pub fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
@@ -1774,6 +1842,27 @@ https://p.media-streaming.soundcloud.cloud/a/data001.m4s?x=1
         }
         let me = library.user_id.unwrap();
         println!("followers {}", session.followers(me, 5).len());
+    }
+
+    #[test]
+    #[ignore]
+    fn links_resolve() {
+        let session = Session::new(None);
+        for url in [
+            "https://soundcloud.com/forss/flickermood",
+            "m.soundcloud.com/forss",
+            "https://soundcloud.com/forss/sets/soulhack?si=abc",
+        ] {
+            let kind = match session.resolve(url) {
+                Ok(Resolved::Track(id)) => format!("track {id}"),
+                Ok(Resolved::User(id)) => format!("user {id}"),
+                Ok(Resolved::Playlist(urn)) => format!("playlist {urn}"),
+                Err(_) => "error".into(),
+            };
+            println!("{url} -> {kind}");
+        }
+        assert!(soundcloud_link("https://example.com/x").is_none());
+        assert!(soundcloud_link("just words").is_none());
     }
 
     #[test]

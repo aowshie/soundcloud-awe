@@ -6,6 +6,7 @@ pub fn tr(text: &'static str) -> &'static str {
         "Refresh list" => "Обновить список",
         "ARTISTS YOU SHOULD FOLLOW" => "РЕКОМЕНДУЕМЫЕ АРТИСТЫ",
         "Search" => "Поиск",
+        "Search or paste a link" => "Поиск или ссылка",
         "LATEST COMMENTS" => "ПОСЛЕДНИЕ КОММЕНТАРИИ",
         "FANS ALSO LIKE" => "ФАНАТЫ ТАКЖЕ СЛУШАЮТ",
         "Refresh" => "Обновить",
