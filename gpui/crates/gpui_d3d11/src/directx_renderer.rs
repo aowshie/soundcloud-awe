@@ -449,6 +449,10 @@ impl D3D11Renderer {
             self.draw_opaque_quads(scene.quads.len())?;
         }
 
+        if scene.backdrops.is_empty() {
+            self.pipelines.backdrop.release();
+        }
+
         let mut quad_cursor: u32 = 0;
         let mut path_tile_cursor = 0;
         for batch in scene.batches() {
@@ -1466,6 +1470,12 @@ struct BackdropPipeline {
 }
 
 impl BackdropPipeline {
+    fn release(&mut self) {
+        self.source = None;
+        self.first = None;
+        self.second = None;
+    }
+
     fn new(device: &ID3D11Device) -> Result<Self> {
         let shaders = |module| -> Result<(ID3D11VertexShader, ID3D11PixelShader)> {
             Ok((

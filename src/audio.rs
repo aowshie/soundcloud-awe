@@ -22,6 +22,8 @@ const BUFFER_SECONDS: usize = 6;
 const CHUNK: usize = 4096;
 const FETCH_ATTEMPTS: usize = 3;
 const TICK: Duration = Duration::from_millis(10);
+const PLAY_TICK: Duration = Duration::from_millis(50);
+const PAUSE_TICK: Duration = Duration::from_millis(250);
 const WEB_IDLE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -348,7 +350,23 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
     let mut current: Option<Playback> = None;
     let mut paused = false;
     loop {
-        match commands.recv_timeout(TICK) {
+        let wait = match &current {
+            None => None,
+            Some(playback)
+                if !playback.attached && !playback.queue.failed.load(Ordering::SeqCst) =>
+            {
+                Some(TICK)
+            }
+            Some(_) if paused => Some(PAUSE_TICK),
+            Some(_) => Some(PLAY_TICK),
+        };
+        let received = match wait {
+            Some(wait) => commands.recv_timeout(wait),
+            None => commands
+                .recv()
+                .map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
             Ok(command) => {
                 let load = match command {
                     Command::Load(hls, position, head) => {

@@ -60,6 +60,7 @@ pub struct General {
     pub streamer_mode: bool,
     pub check_updates_on_startup: bool,
     pub support_drm: bool,
+    pub blur: bool,
 }
 
 impl Default for General {
@@ -71,6 +72,7 @@ impl Default for General {
             streamer_mode: false,
             check_updates_on_startup: true,
             support_drm: true,
+            blur: true,
         }
     }
 }

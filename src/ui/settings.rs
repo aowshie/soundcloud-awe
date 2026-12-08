@@ -624,6 +624,13 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 ),
             ),
             row(
+                "icons/set_blur.svg",
+                tr("Blur", "Размытие"),
+                toggle("set-blur", s.general.blur, root, cx, |s, v| {
+                    s.general.blur = v
+                }),
+            ),
+            row(
                 "icons/search.svg",
                 tr("Zoom", "Масштаб"),
                 zoom_control(root, cx),
@@ -644,7 +651,10 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 ),
             ),
         ],
-        None,
+        Some(tr(
+            "Without blur, panels get a solid fill and the GPU does less work. Blur also turns off while the window is in the background.",
+            "Без размытия панели получают сплошную заливку, а видеокарта меньше нагружается. Размытие также выключается, пока окно в фоне.",
+        )),
         root,
         cx,
     );

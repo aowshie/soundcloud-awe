@@ -40,6 +40,7 @@ icons!(
     "chevron_right",
     "spinner",
     "set_drm",
+    "set_blur",
     "user",
     "tracks",
     "sidebar",

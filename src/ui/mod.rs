@@ -41,6 +41,7 @@ const IMAGE_CAP: usize = 420;
 const AMBIENT_FRAME: Duration = Duration::from_millis(40);
 const HERO_CAP: usize = 12;
 const STATUS_POLL: Duration = Duration::from_millis(100);
+const BACKGROUND_POLLS: u32 = 4;
 const PREFETCH_TTL: Duration = Duration::from_secs(600);
 const SIDE_MIN: f32 = 1080.;
 const NOTICES: usize = 50;
@@ -237,6 +238,8 @@ pub struct Root {
     ambients: HashMap<String, (Arc<RenderImage>, Arc<RenderImage>)>,
     ambient_live: Cell<bool>,
     ambient_tick: bool,
+    active: bool,
+    polls: u32,
     epoch: Instant,
     scale: f32,
     requested: HashSet<String>,
@@ -388,6 +391,8 @@ impl Root {
             ambients: HashMap::new(),
             ambient_live: Cell::new(false),
             ambient_tick: false,
+            active: true,
+            polls: 0,
             epoch: Instant::now(),
             scale: 1.,
             requested: HashSet::new(),
@@ -2213,6 +2218,18 @@ impl Root {
                     if status == this.status {
                         return;
                     }
+                    this.polls = this.polls.wrapping_add(1);
+                    let moved_only = Status {
+                        position_ms: this.status.position_ms,
+                        ..status
+                    } == this.status;
+                    if moved_only
+                        && (!this.hwnd.is_some_and(crate::native::visible)
+                            || (!this.active && this.polls % BACKGROUND_POLLS != 0))
+                    {
+                        this.status = status;
+                        return;
+                    }
                     let finished = status.ended && !this.status.ended;
                     let failed = status.failed && !this.status.failed;
                     this.status = status;
@@ -2952,6 +2969,8 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.scale = window.scale_factor();
         self.frame += 1;
+        self.active = window.is_window_active();
+        theme::set_glass(self.settings.general.blur && self.active);
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
         if !wanted.is_empty() {
             self.request_images(wanted, cx);
@@ -3214,12 +3233,17 @@ pub fn glass(radius: f32, hover: f32) -> impl IntoElement {
 }
 
 pub fn glass_fade(radius: f32, hover: f32, shown: f32) -> impl IntoElement {
+    let color = theme::mix(theme::player(), theme::player_hover(), hover);
+    let tint = div().absolute().inset_0().rounded(px(radius));
+    if !theme::is_glass() {
+        return div()
+            .absolute()
+            .inset_0()
+            .child(tint.bg(theme::solid(color)))
+            .into_any_element();
+    }
     let blur = ((shown - 0.4) / 0.6).clamp(0., 1.);
-    let tint = div()
-        .absolute()
-        .inset_0()
-        .rounded(px(radius))
-        .bg(theme::mix(theme::player(), theme::player_hover(), hover));
+    let tint = tint.bg(color);
     div()
         .absolute()
         .inset_0()
@@ -3241,4 +3265,5 @@ pub fn glass_fade(radius: f32, hover: f32, shown: f32) -> impl IntoElement {
             .inset_0(),
         )
         .child(tint)
+        .into_any_element()
 }

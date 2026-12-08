@@ -12,6 +12,27 @@ pub fn is_light() -> bool {
     LIGHT.load(Ordering::Relaxed)
 }
 
+static GLASS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_glass(glass: bool) {
+    GLASS.store(glass, Ordering::Relaxed);
+}
+
+pub fn is_glass() -> bool {
+    GLASS.load(Ordering::Relaxed)
+}
+
+pub fn solid(color: Rgba) -> Rgba {
+    let base = bg();
+    let a = color.a.clamp(0., 1.);
+    Rgba {
+        r: base.r + (color.r - base.r) * a,
+        g: base.g + (color.g - base.g) * a,
+        b: base.b + (color.b - base.b) * a,
+        a: 1.,
+    }
+}
+
 pub fn pick(dark: Rgba, light: Rgba) -> Rgba {
     if is_light() { light } else { dark }
 }

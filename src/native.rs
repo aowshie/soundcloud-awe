@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IsZoomed, PostMessageW,
+    CreateIcon, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible,
+    IsZoomed, PostMessageW,
     SM_CXICON, SM_CXSMICON, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageW,
     SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WM_CLOSE, WM_SETICON,
@@ -41,6 +42,10 @@ pub fn toggle_maximize(hwnd: isize) {
         let zoomed = IsZoomed(handle(hwnd)).as_bool();
         let _ = ShowWindow(handle(hwnd), if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
     }
+}
+
+pub fn visible(hwnd: isize) -> bool {
+    unsafe { IsWindowVisible(handle(hwnd)).as_bool() && !IsIconic(handle(hwnd)).as_bool() }
 }
 
 pub fn hide(hwnd: isize) {
