@@ -6,7 +6,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIcon, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IsIconic,
     IsWindowVisible, IsZoomed, PostMessageW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_MAXIMIZE,
     SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity,
-    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CLOSE, WM_SETICON,
+    ShowWindow, ShowWindowAsync, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CLOSE, WM_SETICON,
 };
 
 static OWNED: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
@@ -32,14 +32,14 @@ pub fn close(hwnd: isize) {
 
 pub fn minimize(hwnd: isize) {
     unsafe {
-        let _ = ShowWindow(handle(hwnd), SW_MINIMIZE);
+        let _ = ShowWindowAsync(handle(hwnd), SW_MINIMIZE);
     }
 }
 
 pub fn toggle_maximize(hwnd: isize) {
     unsafe {
         let zoomed = IsZoomed(handle(hwnd)).as_bool();
-        let _ = ShowWindow(handle(hwnd), if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+        let _ = ShowWindowAsync(handle(hwnd), if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
     }
 }
 

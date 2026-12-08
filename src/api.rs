@@ -8,6 +8,7 @@ use crate::http;
 
 const SITE: &str = "https://soundcloud.com";
 const API: &str = "https://api-v2.soundcloud.com";
+const LIBRARY_PAGES: usize = 5;
 const GRAPH: &str = "https://graph.soundcloud.com/graphql";
 const ASSETS: &str = "https://a-v2.sndcdn.com/assets/";
 const PAGE_LIMIT: u64 = 2 * 1024 * 1024;
@@ -70,6 +71,7 @@ pub struct Item {
     pub comments: Option<u64>,
     pub user_id: Option<u64>,
     pub created: String,
+    pub genre: String,
 }
 
 #[derive(Clone)]
@@ -112,12 +114,48 @@ pub struct Profile {
     pub likes: Option<u64>,
     pub description: String,
     pub city: String,
+    pub banner: Option<String>,
+    pub permalink: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub country: String,
+}
+
+#[derive(Clone)]
+pub enum Recent {
+    Item(Item),
+    User(Profile),
+}
+
+#[derive(Clone, Default)]
+pub struct Collection {
+    pub created: HashSet<String>,
+    pub playlists: Vec<Item>,
+    pub albums: Vec<Item>,
+    pub stations: Vec<Item>,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+pub struct ProfileEdit {
+    pub username: String,
+    pub permalink: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub city: String,
+    pub country_code: String,
+    pub description: String,
 }
 
 #[derive(Clone)]
 pub struct Link {
     pub title: String,
     pub url: String,
+}
+
+#[derive(Deserialize)]
+struct RawPresign {
+    url: String,
+    fields: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +319,7 @@ struct RawItem {
     description: Option<String>,
     created_at: Option<String>,
     reposts_count: Option<u64>,
+    genre: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -304,6 +343,36 @@ struct RawProfile {
     city: Option<String>,
     public_favorites_count: Option<u64>,
     likes_count: Option<u64>,
+    permalink: Option<String>,
+    first_name: Option<String>,
+    last_name: Option<String>,
+    country_code: Option<String>,
+    visuals: Option<RawVisuals>,
+}
+
+#[derive(Deserialize)]
+struct RawVisuals {
+    visuals: Option<Vec<RawVisual>>,
+}
+
+#[derive(Deserialize)]
+struct RawVisual {
+    visual_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawContext {
+    user: Option<RawProfile>,
+    playlist: Option<RawItem>,
+    system_playlist: Option<RawItem>,
+}
+
+#[derive(Deserialize)]
+struct RawLibraryEntry {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    playlist: Option<RawItem>,
+    system_playlist: Option<RawItem>,
 }
 
 #[derive(Deserialize)]
@@ -436,14 +505,23 @@ impl Session {
             .as_ref()
             .and_then(|me| me.avatar_url.as_deref())
             .and_then(artwork_url);
-        if me.is_some() {
-            library.shelves.push(shelf(
-                "recent",
-                "Recently played",
-                self.wrapped("/me/play-history/tracks?limit=24"),
-            ));
-        }
         library.shelves.extend(self.selections());
+        if me.is_some() {
+            let at = usize::from(
+                library
+                    .shelves
+                    .first()
+                    .is_some_and(|shelf| shelf.id.contains("personalized-tracks")),
+            );
+            library.shelves.insert(
+                at,
+                shelf(
+                    "recent",
+                    "Recently played",
+                    self.wrapped("/me/play-history/tracks?limit=24"),
+                ),
+            );
+        }
         if let Some(id) = me.as_ref().and_then(|me| me.id) {
             library.shelves.push(shelf(
                 "likes",
@@ -1054,6 +1132,71 @@ impl Session {
         )
     }
 
+    pub fn set_like_action(
+        &self,
+        user_id: u64,
+        urn: &str,
+        liked: bool,
+    ) -> Result<Action, ApiError> {
+        let method = if liked { "PUT" } else { "DELETE" };
+        if let Some(id) = urn
+            .strip_prefix("soundcloud:playlists:")
+            .and_then(|id| id.parse::<u64>().ok())
+        {
+            return self.action(
+                method,
+                &format!("/users/{user_id}/playlist_likes/{id}"),
+                None,
+            );
+        }
+        if urn.starts_with("soundcloud:system-playlists:")
+            && urn.len() <= 160
+            && urn
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.'))
+        {
+            return self.action(
+                method,
+                &format!("/users/{user_id}/system_playlist_likes/{}", encode(urn)),
+                None,
+            );
+        }
+        Err(ApiError::Format)
+    }
+
+    pub fn liked_sets(&self) -> Option<HashSet<String>> {
+        let ids: serde_json::Value = self.get("/me/playlist_likes/ids?limit=5000").ok()?;
+        let urns: serde_json::Value = self
+            .get("/me/system_playlist_likes/urns?limit=1000")
+            .unwrap_or_default();
+        let list = |value: &serde_json::Value| -> Vec<serde_json::Value> {
+            value
+                .get("collection")
+                .or(Some(value))
+                .and_then(|value| value.as_array())
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mut found = HashSet::new();
+        for id in list(&ids).iter().take(10_000) {
+            if let Some(id) = id
+                .as_u64()
+                .or_else(|| id.as_str().and_then(|s| s.parse().ok()))
+            {
+                found.insert(format!("soundcloud:playlists:{id}"));
+            }
+        }
+        for urn in list(&urns).iter().take(10_000) {
+            if let Some(urn) = urn
+                .as_str()
+                .filter(|urn| urn.starts_with("soundcloud:system-playlists:") && urn.len() <= 160)
+            {
+                found.insert(urn.to_owned());
+            }
+        }
+        Some(found)
+    }
+
     pub fn comment_action(
         &self,
         track_id: u64,
@@ -1088,6 +1231,195 @@ impl Session {
         })
     }
 
+    pub fn contexts(&self, limit: usize) -> Vec<Recent> {
+        let Ok(page) = self.get::<Page<RawContext>>(&format!(
+            "/me/play-history/contexts?limit={}",
+            limit.min(50)
+        )) else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        page.collection
+            .into_iter()
+            .filter_map(|entry| {
+                if let Some(user) = entry.user {
+                    return profile(user).map(Recent::User);
+                }
+                let mut raw = entry.playlist.or(entry.system_playlist)?;
+                if raw.kind.is_none() {
+                    raw.kind = Some("system-playlist".into());
+                }
+                item(raw).map(Recent::Item)
+            })
+            .filter(|recent| {
+                seen.insert(match recent {
+                    Recent::Item(item) => item.id.clone(),
+                    Recent::User(user) => format!("user:{}", user.id),
+                })
+            })
+            .collect()
+    }
+
+    pub fn collection(&self) -> Collection {
+        let mut collection = Collection::default();
+        let mut offset: Option<String> = None;
+        for _ in 0..LIBRARY_PAGES {
+            let mut path = "/me/library/all?limit=100&linked_partitioning=1".to_owned();
+            if let Some(next) = offset.as_deref().filter(|next| valid_offset(next)) {
+                path.push_str("&offset=");
+                path.push_str(next);
+            }
+            let Ok(page) = self.get::<Page<RawLibraryEntry>>(&path) else {
+                break;
+            };
+            for entry in page.collection {
+                let kind = entry.kind.unwrap_or_default();
+                let system = entry.system_playlist.is_some();
+                let Some(mut raw) = entry.playlist.or(entry.system_playlist) else {
+                    continue;
+                };
+                if raw.kind.is_none() {
+                    raw.kind = Some(
+                        if system {
+                            "system-playlist"
+                        } else {
+                            "playlist"
+                        }
+                        .into(),
+                    );
+                }
+                let Some(item) = item(raw) else {
+                    continue;
+                };
+                if kind.starts_with("album") {
+                    collection.albums.push(item);
+                } else if system && item.id.contains("station") {
+                    collection.stations.push(item);
+                } else {
+                    if kind == "playlist" {
+                        collection.created.insert(item.id.clone());
+                    }
+                    collection.playlists.push(item);
+                }
+            }
+            offset = next_offset(page.next_href.as_deref());
+            if offset.is_none() {
+                break;
+            }
+        }
+        collection
+    }
+
+    pub fn play_history(&self, limit: usize) -> Vec<Item> {
+        self.wrapped(&format!(
+            "/me/play-history/tracks?limit={}",
+            limit.clamp(1, 200)
+        ))
+    }
+
+    pub fn add_play(&self, track_id: u64) -> Result<(), ApiError> {
+        let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
+        let client_id = self.client_id(None)?;
+        let body = serde_json::json!({ "track_urn": format!("soundcloud:tracks:{track_id}") });
+        let response = self
+            .protected(
+                http::agent().post(format!(
+                    "{API}/me/play-history?client_id={client_id}&app_locale=en"
+                )),
+                token,
+            )
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .map_err(|_| ApiError::Network)?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            Err(ApiError::Status(status))
+        }
+    }
+
+    pub fn me(&self) -> Result<Profile, ApiError> {
+        let raw: RawProfile = self.get("/me")?;
+        profile(raw).ok_or(ApiError::Format)
+    }
+
+    pub fn profile_action(&self, edit: &ProfileEdit) -> Result<Action, ApiError> {
+        let body = serde_json::to_string(edit).map_err(|_| ApiError::Format)?;
+        self.action("PUT", "/me", Some(body))
+    }
+
+    pub fn avatar_action(&self, png_base64: String) -> Result<Action, ApiError> {
+        let body = serde_json::json!({ "image_data": png_base64 }).to_string();
+        self.action("PUT", "/me/profile/avatar", Some(body))
+    }
+
+    pub fn upload_banner(&self, jpeg: &[u8]) -> Result<String, ApiError> {
+        let policy: RawPresign = self.get("/presign/visuals?contentType=image%2Fjpeg")?;
+        let key = policy.fields.get("key").cloned().ok_or(ApiError::Format)?;
+        let host = policy
+            .url
+            .strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or_default();
+        if !(host.ends_with(".amazonaws.com")
+            || host.ends_with(".soundcloud.com")
+            || host.ends_with(".sndcdn.com"))
+            || policy.url.len() > 512
+            || policy.fields.len() > 32
+        {
+            return Err(ApiError::Format);
+        }
+        let boundary = format!("----scawe{:x}", jpeg.len() ^ 0x5bd1_e995);
+        let mut body = Vec::with_capacity(jpeg.len() + 4096);
+        for (name, value) in &policy.fields {
+            if name.contains(['"', '\r', '\n']) || value.contains(['\r', '\n']) {
+                return Err(ApiError::Format);
+            }
+            body.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
+            );
+        }
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"banner.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(jpeg);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        http::agent()
+            .post(&policy.url)
+            .header("Origin", SITE)
+            .header("Referer", "https://soundcloud.com/")
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send(&body[..])
+            .map_err(|err| match err {
+                ureq::Error::StatusCode(code) => ApiError::Status(code),
+                _ => ApiError::Network,
+            })?;
+        let base = if policy.url.ends_with('/') {
+            policy.url.clone()
+        } else {
+            format!("{}/", policy.url)
+        };
+        Ok(format!("{base}{key}"))
+    }
+
+    pub fn permalink_free(&self, permalink: &str, me: u64) -> Option<bool> {
+        let url = format!("https://soundcloud.com/{permalink}");
+        match self.get::<RawResolved>(&format!("/resolve?url={}", encode(&url))) {
+            Ok(raw) => Some(raw.kind.as_deref() == Some("user") && raw.id == Some(me)),
+            Err(ApiError::Status(404)) => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    pub fn banner_action(&self, image_url: &str) -> Result<Action, ApiError> {
+        let body = serde_json::json!({ "image_url": image_url }).to_string();
+        self.action("POST", "/visuals", Some(body))
+    }
+
     fn selections(&self) -> Vec<Shelf> {
         let Ok(page) = self.get::<Page<Selection>>("/mixed-selections?limit=12") else {
             return Vec::new();
@@ -1095,6 +1427,12 @@ impl Session {
         page.collection
             .into_iter()
             .enumerate()
+            .filter(|(_, selection)| {
+                !selection
+                    .urn
+                    .as_deref()
+                    .is_some_and(|urn| urn.contains("recently-played"))
+            })
             .filter_map(|(index, selection)| {
                 let title = clean(selection.title.as_deref()?, 80);
                 let items = selection
@@ -1443,6 +1781,7 @@ fn item(raw: RawItem) -> Option<Item> {
         comments: raw.comment_count,
         user_id: user.and_then(|user| user.id),
         created: clean(raw.created_at.as_deref().unwrap_or_default(), 32),
+        genre: clean(raw.genre.as_deref().unwrap_or_default(), 40),
     })
 }
 
@@ -1551,6 +1890,15 @@ fn profile(raw: RawProfile) -> Option<Profile> {
         likes: raw.likes_count.or(raw.public_favorites_count),
         description: clean_block(raw.description.unwrap_or_default(), 2000),
         city: clean(raw.city.as_deref().unwrap_or_default(), 80),
+        banner: raw
+            .visuals
+            .and_then(|visuals| visuals.visuals)
+            .and_then(|list| list.into_iter().find_map(|visual| visual.visual_url))
+            .filter(|url| url.len() < 512 && url.starts_with("https://i1.sndcdn.com/")),
+        permalink: clean(raw.permalink.as_deref().unwrap_or_default(), 80),
+        first_name: clean(raw.first_name.as_deref().unwrap_or_default(), 80),
+        last_name: clean(raw.last_name.as_deref().unwrap_or_default(), 80),
+        country: clean(raw.country_code.as_deref().unwrap_or_default(), 4),
     })
 }
 

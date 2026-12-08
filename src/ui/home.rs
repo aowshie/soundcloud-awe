@@ -18,6 +18,8 @@ const NEW_GAP: f32 = 10.;
 
 pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let shelves = &root.library.shelves;
+    let signed = root.library.user_id.is_some();
+    let open = super::feed::side_open(root);
     let main = div()
         .flex_1()
         .min_w_0()
@@ -39,11 +41,43 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .enumerate()
                 .map(|(index, shelf)| section(index, shelf, root, cx)),
         );
+    let width = side::WIDTH + super::feed::SIDE_SPACE;
     div().flex_1().min_h_0().flex().child(
         page()
             .min_w_0()
             .track_scroll(&root.home_scroll.handle)
-            .child(main),
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .child(main)
+                    .when(signed, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .pr(px(EDGE * (1. - open)))
+                                .child(super::feed::side_toggle(open, root, cx)),
+                        )
+                    })
+                    .when(signed && open > 0.01, |el| {
+                        el.child(
+                            div().flex_none().w(px((width + EDGE) * open)).child(
+                                div()
+                                    .w(px(width + EDGE))
+                                    .pl(px(super::feed::SIDE_SPACE * (1. - open)))
+                                    .pr(px(EDGE))
+                                    .opacity(open)
+                                    .child(side::sticky(
+                                        "home-side",
+                                        &root.home_scroll.handle,
+                                        sidebar(root, cx).ml(px(super::feed::SIDE_SPACE)),
+                                        root,
+                                        cx,
+                                    )),
+                            ),
+                        )
+                    }),
+            ),
     )
 }
 
@@ -152,7 +186,7 @@ pub fn sidebar(root: &Root, cx: &mut Context<Root>) -> gpui::Div {
                     "history-all",
                     crate::i18n::tr("LISTENING HISTORY").into(),
                     crate::i18n::tr("View all"),
-                    Some(|this, _, cx| this.open(Page::History, cx)),
+                    Some(|this, _, cx| this.open(Page::Library(super::Lib::History), cx)),
                     root,
                     cx,
                 ))
@@ -398,10 +432,14 @@ fn card(
     cx: &mut Context<Root>,
 ) -> gpui::AnyElement {
     let playable = item.track_id.is_some();
+    let set = item.track_id.is_none() && item.id.contains("playlist");
     let target = root.item_page(item);
-    let current = playable && root.current_track() == item.track_id;
+    let current =
+        (playable && root.current_track() == item.track_id) || (set && root.playing_set(item));
     let playing =
         current && (root.status.playing || root.now.as_ref().is_some_and(|now| now.loading));
+    let button = SharedString::from(format!("card-play-{shelf}-{index}"));
+    let chosen = item.clone();
     let key = SharedString::from(format!("card-{shelf}-{index}"));
     let hover = root.fades.value(&key);
     let shown = hover.max(if current { 1. } else { 0. });
@@ -416,7 +454,7 @@ fn card(
         .when(playable || target.is_some(), |el| el.cursor_pointer())
         .on_hover(root.fades.hover(key.clone()))
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if current {
+            if current && playable {
                 this.toggle(cx);
             } else if playable {
                 this.play_shelf(shelf, index, cx);
@@ -425,7 +463,7 @@ fn card(
             }
         }))
         .child(artwork(root.image(item.artwork.as_ref(), CARD), CARD, 12.))
-        .when(playable, |el| {
+        .when(playable || set, |el| {
             el.child(
                 div()
                     .absolute()
@@ -436,7 +474,14 @@ fn card(
                     .bg(theme::shade(0.3))
                     .opacity(shown)
                     .child(
-                        div()
+                        root.fades
+                            .pressable(div().id(button.clone()), &button)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if set {
+                                    cx.stop_propagation();
+                                    this.play_set(chosen.clone(), cx);
+                                }
+                            }))
                             .size(px(PLAY))
                             .rounded_full()
                             .flex()
@@ -451,7 +496,14 @@ fn card(
                             )),
                     ),
             )
-        });
+        })
+        .children(super::cover::quick_actions(
+            &format!("card-{shelf}-{index}"),
+            item,
+            hover,
+            root,
+            cx,
+        ));
     div()
         .flex_none()
         .w(px(CARD))

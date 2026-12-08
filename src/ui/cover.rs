@@ -52,3 +52,89 @@ pub fn art(key: &str, spec: Art, root: &Root) -> Stateful<Div> {
                 .child(glyph(spec.playing, icon, theme::fg(), press)),
         )
 }
+
+fn corner_button(
+    key: SharedString,
+    icon: &'static str,
+    tint: Option<Rgba>,
+    root: &Root,
+) -> Stateful<Div> {
+    let hover = root.fades.value(&key);
+    root.fades
+        .pressable(div().id(key.clone()), &key)
+        .size(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .bg(theme::mix(theme::shade(0.72), theme::shade(0.92), hover))
+        .opacity(root.fades.dim(&key))
+        .on_hover(root.fades.hover(key))
+        .child(
+            svg()
+                .path(icon)
+                .size(px(15.))
+                .text_color(tint.unwrap_or_else(|| theme::mix(theme::fg_2(), theme::fg(), hover))),
+        )
+}
+
+pub fn quick_actions(
+    prefix: &str,
+    item: &crate::api::Item,
+    shown: f32,
+    root: &Root,
+    cx: &mut gpui::Context<Root>,
+) -> Option<gpui::AnyElement> {
+    let likeable = Root::item_likeable(item);
+    let link = item.permalink.clone();
+    if !likeable && link.is_none() {
+        return None;
+    }
+    let liked = root.item_liked(item);
+    let key = Root::link_key(item);
+    let copied = root.copied == Some(key);
+    let target = item.clone();
+    Some(
+        div()
+            .absolute()
+            .right(px(8.))
+            .bottom(px(8.))
+            .flex()
+            .gap(px(6.))
+            .opacity(shown)
+            .when(likeable, |el| {
+                el.child(
+                    corner_button(
+                        SharedString::from(format!("{prefix}-like")),
+                        if liked {
+                            "icons/heart_fill.svg"
+                        } else {
+                            "icons/heart.svg"
+                        },
+                        liked.then(theme::fg),
+                        root,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &gpui::ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_item_like(&target, window, cx)
+                        },
+                    )),
+                )
+            })
+            .children(link.map(|link| {
+                corner_button(
+                    SharedString::from(format!("{prefix}-copy")),
+                    "icons/link.svg",
+                    copied.then(theme::fg),
+                    root,
+                )
+                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.copy_link(key, link.clone(), cx)
+                }))
+            }))
+            .into_any_element(),
+    )
+}

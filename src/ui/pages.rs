@@ -1024,7 +1024,7 @@ fn comment_row(
         .child(like)
 }
 
-fn segments<T: Copy + PartialEq + 'static>(
+pub(super) fn segments<T: Copy + PartialEq + 'static>(
     id: &'static str,
     options: &[(T, &'static str)],
     active: T,
@@ -1091,99 +1091,92 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .enumerate()
         .map(|(index, link)| web_link(index, link, root, cx).into_any_element())
         .collect();
-    let header = div()
+    let info = div()
+        .flex_1()
+        .min_w_0()
         .flex()
-        .items_center()
-        .gap(px(24.))
+        .flex_col()
+        .gap(px(8.))
         .child(
             div()
-                .flex_none()
-                .size(px(ART))
-                .rounded_full()
-                .overflow_hidden()
-                .bg(theme::card())
-                .child(artwork(
-                    root.image(profile.avatar.as_ref(), ART),
-                    ART,
-                    ART / 2.,
+                .text_size(px(32.))
+                .line_height(px(40.))
+                .font_weight(FontWeight::BOLD)
+                .truncate()
+                .child(profile.name.clone()),
+        )
+        .when(!profile.city.is_empty(), |el| {
+            el.child(div().text_color(theme::fg_2()).child(profile.city.clone()))
+        })
+        .child(
+            div()
+                .flex()
+                .gap(px(16.))
+                .text_size(px(13.))
+                .line_height(px(16.))
+                .children(stat_link(
+                    "stat-followers",
+                    profile.followers,
+                    crate::i18n::tr("followers"),
+                    Some(Page::People(People::Followers, profile.id)),
+                    None,
+                    root,
+                    cx,
+                ))
+                .children(stat_link(
+                    "stat-following",
+                    profile.followings,
+                    crate::i18n::tr("following"),
+                    Some(Page::People(People::Following, profile.id)),
+                    None,
+                    root,
+                    cx,
+                ))
+                .children(stat_link(
+                    "stat-tracks",
+                    profile.tracks,
+                    crate::i18n::tr("tracks"),
+                    None,
+                    Some(Tab::Tracks),
+                    root,
+                    cx,
+                ))
+                .children(stat_link(
+                    "stat-likes",
+                    profile.likes,
+                    crate::i18n::tr("likes"),
+                    Some(Page::People(People::Likes, profile.id)),
+                    None,
+                    root,
+                    cx,
                 )),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(32.))
-                        .line_height(px(40.))
-                        .font_weight(FontWeight::BOLD)
-                        .truncate()
-                        .child(profile.name.clone()),
-                )
-                .when(!profile.city.is_empty(), |el| {
-                    el.child(div().text_color(theme::fg_2()).child(profile.city.clone()))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(16.))
-                        .text_size(px(13.))
-                        .line_height(px(16.))
-                        .children(stat_link(
-                            "stat-followers",
-                            profile.followers,
-                            crate::i18n::tr("followers"),
-                            Some(Page::People(People::Followers, profile.id)),
-                            None,
-                            root,
-                            cx,
-                        ))
-                        .children(stat_link(
-                            "stat-following",
-                            profile.followings,
-                            crate::i18n::tr("following"),
-                            Some(Page::People(People::Following, profile.id)),
-                            None,
-                            root,
-                            cx,
-                        ))
-                        .children(stat_link(
-                            "stat-tracks",
-                            profile.tracks,
-                            crate::i18n::tr("tracks"),
-                            None,
-                            Some(Tab::Tracks),
-                            root,
-                            cx,
-                        ))
-                        .children(stat_link(
-                            "stat-likes",
-                            profile.likes,
-                            crate::i18n::tr("likes"),
-                            Some(Page::People(People::Likes, profile.id)),
-                            None,
-                            root,
-                            cx,
-                        )),
-                )
-                .when(!links.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .pt(px(4.))
-                            .children(links),
-                    )
-                }),
-        );
+        .when(!links.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .pt(px(4.))
+                    .children(links),
+            )
+        });
+    let header = super::profile::header(profile, info.into_any_element(), root, cx);
     let tabs: Vec<(Tab, &'static str)> = Tab::SHOWN.iter().map(|&tab| (tab, tab.label())).collect();
-    let bar = segments("user-tab", &tabs, view.tab, root, cx, |this, tab, cx| {
-        this.select_tab(tab, cx)
-    });
+    let bar = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.))
+        .child(segments(
+            "user-tab",
+            &tabs,
+            view.tab,
+            root,
+            cx,
+            |this, tab, cx| this.select_tab(tab, cx),
+        ))
+        .child(super::profile::actions(profile, root, cx));
     let items = view.items();
     let list = if !view.tabs.contains_key(&view.tab) {
         div()
@@ -1518,7 +1511,7 @@ pub fn search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     body
 }
 
-fn person_card(
+pub(super) fn person_card(
     person: &Profile,
     size: f32,
     root: &Root,
@@ -2308,234 +2301,3 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
 }
 
 const GRID_GAP: f32 = 24.;
-
-pub fn history(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
-    let items = root.shelf_items("recent");
-    let body = page("history-page", root).child(heading(crate::i18n::tr("Listening history")));
-    if items.is_empty() {
-        return body.child(
-            div()
-                .text_color(theme::fg_3())
-                .child(crate::i18n::tr("Nothing here yet.")),
-        );
-    }
-    body.child(super::lazy::list(
-        &root.lazy,
-        "history",
-        &root.detail_scroll.handle,
-        items
-            .iter()
-            .map(|item| SharedString::from(item.id.clone()))
-            .collect(),
-        220.,
-        8.,
-        |index| feed::card(List::History, index, &items[index], root, cx),
-    ))
-}
-
-const MOSAIC: f32 = HERO / 2.;
-
-pub fn likes(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
-    let body = page("likes-page", root);
-    let Some(view) = root.likes_view.as_ref() else {
-        return body.child(loading().into_any_element());
-    };
-    if view.items.is_empty() && view.loading {
-        return body.child(loading().into_any_element());
-    }
-    if view.items.is_empty() {
-        let message = if view.failed {
-            crate::i18n::tr("Couldn't load your likes.")
-        } else {
-            crate::i18n::tr("Nothing here yet.")
-        };
-        return body.child(
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(12.))
-                .text_color(theme::fg_3())
-                .child(message)
-                .when(view.failed, |el| {
-                    el.child(
-                        pill(
-                            "likes-retry",
-                            "icons/repeat.svg",
-                            crate::i18n::tr("Try again").into(),
-                            false,
-                            root,
-                        )
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.load_likes(false, cx)),
-                        ),
-                    )
-                })
-                .into_any_element(),
-        );
-    }
-    let shown = root.liked_items();
-    let total = if view.next.is_none() {
-        view.items.len()
-    } else {
-        root.library.liked.len().max(view.items.len())
-    } as u64;
-    let missing = root.library.liked.len().saturating_sub(view.items.len());
-    let length: u64 = view.items.iter().map(|item| item.duration_ms).sum();
-    let current = root
-        .current_track()
-        .is_some_and(|current| view.items.iter().any(|item| item.track_id == Some(current)));
-    let playing =
-        current && (root.status.playing || root.now.as_ref().is_some_and(|now| now.loading));
-    let summary = if view.next.is_none() && length > 0 {
-        let mut text = format!(
-            "{} {} \u{b7} {}",
-            compact(total),
-            crate::i18n::noun(total, "tracks"),
-            duration(length)
-        );
-        if missing > 0 {
-            text.push_str(&format!(
-                " \u{b7} {} {}",
-                missing,
-                crate::i18n::tr("unavailable")
-            ));
-        }
-        text
-    } else {
-        format!("{} {}", compact(total), crate::i18n::noun(total, "tracks"))
-    };
-    let shuffle = pill(
-        "likes-shuffle",
-        "icons/shuffle.svg",
-        crate::i18n::tr("Shuffle").into(),
-        root.shuffle,
-        root,
-    )
-    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.shuffle_list(List::Liked, cx)));
-    let left = div()
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(16.))
-                .child(big_play(
-                    "likes-play",
-                    List::Liked,
-                    current,
-                    playing,
-                    root,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(28.))
-                                .line_height(px(36.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(crate::i18n::tr("Your likes")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .line_height(px(20.))
-                                .text_color(theme::fg_2())
-                                .child(summary),
-                        ),
-                ),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(shuffle)
-                .child(
-                    super::field::field(
-                        "likes-filter",
-                        &root.likes_filter,
-                        Some("icons/search.svg"),
-                        root,
-                        cx,
-                    )
-                    .w(px(260.))
-                    .h(px(36.))
-                    .rounded_full(),
-                ),
-        );
-    let covers: Vec<_> = view
-        .items
-        .iter()
-        .filter_map(|item| item.artwork.as_ref())
-        .take(4)
-        .collect();
-    let art = if covers.len() == 4 {
-        div()
-            .flex_none()
-            .size(px(HERO))
-            .rounded(px(12.))
-            .overflow_hidden()
-            .flex()
-            .flex_wrap()
-            .children(
-                covers
-                    .into_iter()
-                    .map(|url| artwork(root.image(Some(url), MOSAIC), MOSAIC, 0.)),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .flex_none()
-            .size(px(HERO))
-            .rounded(px(12.))
-            .bg(theme::card())
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                svg()
-                    .path("icons/heart_fill.svg")
-                    .size(px(96.))
-                    .text_color(theme::fg_2()),
-            )
-            .into_any_element()
-    };
-    let list = if shown.is_empty() {
-        div()
-            .py(px(24.))
-            .text_color(theme::fg_3())
-            .child(crate::i18n::tr("Nothing found."))
-            .into_any_element()
-    } else {
-        super::lazy::list(
-            &root.lazy,
-            "liked",
-            &root.detail_scroll.handle,
-            shown
-                .iter()
-                .map(|item| SharedString::from(item.id.clone()))
-                .collect(),
-            48.,
-            2.,
-            |index| set_row("liked", List::Liked, index, shown[index], root, cx),
-        )
-    };
-    body.child(hero_card(left, art, None))
-        .child(list)
-        .when(view.loading, |el| {
-            el.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .children((0..3).map(|_| skeleton(420., 32.).into_any_element())),
-            )
-        })
-}

@@ -274,7 +274,12 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         .max_w(px({
             let full = (root.viewport - 2. * theme::EDGE).max(0.);
             let target = match root.settings.dock {
-                crate::settings::Dock::Normal => full.min(1040.),
+                crate::settings::Dock::Normal => full.min(
+                    root.settings
+                        .content_limit()
+                        .unwrap_or(crate::settings::CONTENT_WIDTH as f32)
+                        - 2. * theme::EDGE,
+                ),
                 crate::settings::Dock::Wide => full,
             };
             root.fades.glide(

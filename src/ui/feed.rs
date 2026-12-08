@@ -27,29 +27,8 @@ use crate::theme;
 pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let tracks = &root.library.feed;
     let signed = root.library.user_id.is_some();
-    let target = if root.feed_side && root.wide() {
-        1.
-    } else {
-        0.
-    };
-    root.fades.glide("feed-side", target, SIDE_SLIDE, target);
-    let open = root.fades.value_or("feed-side", target);
-    let toggle = signed.then(|| {
-        let hover = root.fades.value("feed-side-toggle");
-        let on = theme::mix(theme::fg_3(), theme::fg(), hover.max(open));
-        root.fades
-            .pressable(div().id("feed-side-toggle"), "feed-side-toggle")
-            .opacity(root.fades.dim("feed-side-toggle"))
-            .size(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .on_hover(root.fades.hover("feed-side-toggle"))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_feed_side(cx)))
-            .child(svg().path("icons/sidebar.svg").size(px(18.)).text_color(on))
-    });
+    let open = side_open(root);
+    let toggle = signed.then(|| side_toggle(open, root, cx));
     let column = div()
         .flex_1()
         .min_w_0()
@@ -108,18 +87,54 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .items_start()
             .child(column)
             .when(signed && open > 0.01, |el| {
-                el.child(div().flex_none().w(px(width * open)).opacity(open).child(
-                    super::side::sticky(
-                        "feed-side",
-                        &root.feed_scroll.handle,
-                        super::home::sidebar(root, cx).ml(px(SIDE_GAP)),
-                        root,
-                        cx,
+                el.child(
+                    div().flex_none().w(px(width * open)).child(
+                        div()
+                            .w(px(width))
+                            .pl(px(SIDE_GAP * (1. - open)))
+                            .opacity(open)
+                            .child(super::side::sticky(
+                                "feed-side",
+                                &root.feed_scroll.handle,
+                                super::home::sidebar(root, cx).ml(px(SIDE_GAP)),
+                                root,
+                                cx,
+                            )),
                     ),
-                ))
+                )
             }),
     )
 }
+
+pub fn side_open(root: &Root) -> f32 {
+    let target = if root.feed_side && root.wide() {
+        1.
+    } else {
+        0.
+    };
+    root.fades.glide("feed-side", target, SIDE_SLIDE, target);
+    root.fades.value_or("feed-side", target)
+}
+
+pub fn side_toggle(open: f32, root: &Root, cx: &mut Context<Root>) -> gpui::Stateful<gpui::Div> {
+    let hover = root.fades.value("feed-side-toggle");
+    let on = theme::mix(theme::fg_3(), theme::fg(), hover.max(open));
+    root.fades
+        .pressable(div().id("feed-side-toggle"), "feed-side-toggle")
+        .opacity(root.fades.dim("feed-side-toggle"))
+        .flex_none()
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .on_hover(root.fades.hover("feed-side-toggle"))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_feed_side(cx)))
+        .child(svg().path("icons/sidebar.svg").size(px(18.)).text_color(on))
+}
+
+pub const SIDE_SPACE: f32 = SIDE_GAP;
 
 pub fn placeholder() -> impl IntoElement {
     page()
@@ -252,15 +267,40 @@ pub fn card(
                     cx,
                 )),
         )
-        .when(!track.created.is_empty(), |el| {
+        .when(!track.created.is_empty() || !track.genre.is_empty(), |el| {
             el.child(
                 div()
                     .flex_none()
                     .self_start()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .text_color(theme::fg_3())
-                    .child(super::ago(&track.created)),
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(6.))
+                    .when(!track.created.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .text_color(theme::fg_3())
+                                .child(super::ago(&track.created)),
+                        )
+                    })
+                    .when(!track.genre.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px(px(10.))
+                                .h(px(22.))
+                                .flex()
+                                .items_center()
+                                .rounded_full()
+                                .bg(theme::glass_hover())
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::fg_2())
+                                .child(format!("# {}", track.genre)),
+                        )
+                    }),
             )
         });
 

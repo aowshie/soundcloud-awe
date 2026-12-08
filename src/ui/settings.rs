@@ -7,7 +7,7 @@ use gpui::{
 use super::{Root, Updating, artwork, switch};
 use crate::i18n::ru;
 use crate::settings::{
-    AppIcon, Buttons, Dock, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
+    AppIcon, Buttons, Content, Dock, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
 };
 use crate::theme;
 
@@ -594,64 +594,106 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         root,
         cx,
     );
+    let mut appearance_rows = vec![
+        nav_row(
+            "set-icon",
+            (
+                "icons/set_app_icon.svg",
+                tr("App icon", "Иконка приложения"),
+            ),
+            icon_image(s.app_icon, ICON_SMALL, root).into_any_element(),
+            Screen::AppIcon,
+            root,
+            cx,
+        ),
+        row(
+            "icons/set_theme.svg",
+            tr("Theme", "Тема"),
+            choice(
+                "set-theme",
+                &[
+                    (Theme::Light, tr("Light", "Светлая")),
+                    (Theme::Dark, tr("Dark", "Тёмная")),
+                ],
+                s.theme,
+                root,
+                cx,
+                |s, v| s.theme = v,
+            ),
+        ),
+        row(
+            "icons/set_blur.svg",
+            tr("Blur", "Размытие"),
+            toggle("set-blur", s.general.blur, root, cx, |s, v| {
+                s.general.blur = v
+            }),
+        ),
+        row(
+            "icons/search.svg",
+            tr("Zoom", "Масштаб"),
+            zoom_control(root, cx),
+        ),
+        row(
+            "icons/grid.svg",
+            tr("Content width", "Ширина контента"),
+            choice(
+                "set-content",
+                &[
+                    (Content::Full, tr("Full", "Во всю ширину")),
+                    (Content::Limited, tr("Limited", "Ограничить")),
+                ],
+                s.content,
+                root,
+                cx,
+                |s, v| s.content = v,
+            ),
+        ),
+        row(
+            "icons/set_dock.svg",
+            tr("Dock width", "Ширина дока"),
+            choice(
+                "set-dock",
+                &[
+                    (Dock::Normal, tr("Normal", "Обычный")),
+                    (Dock::Wide, tr("Wide", "Широкий")),
+                ],
+                s.dock,
+                root,
+                cx,
+                |s, v| s.dock = v,
+            ),
+        ),
+    ];
+    if s.content == Content::Limited {
+        appearance_rows.insert(
+            5,
+            row(
+                "icons/set_buttons.svg",
+                tr(
+                    "Align top bar to content",
+                    "Верхняя панель по ширине контента",
+                ),
+                toggle("set-content-bar", s.content_bar, root, cx, |s, v| {
+                    s.content_bar = v
+                }),
+            ),
+        );
+        appearance_rows.insert(
+            5,
+            row(
+                "icons/set_side.svg",
+                tr("Width, px", "Ширина, px"),
+                super::field::field("set-content-width", &root.width_input, None, root, cx)
+                    .w(px(96.))
+                    .h(px(32.))
+                    .into_any_element(),
+            ),
+        );
+    }
     let appearance = section(
         Some(tr("Appearance", "Оформление")),
         true,
-        vec![
-            nav_row(
-                "set-icon",
-                (
-                    "icons/set_app_icon.svg",
-                    tr("App icon", "Иконка приложения"),
-                ),
-                icon_image(s.app_icon, ICON_SMALL, root).into_any_element(),
-                Screen::AppIcon,
-                root,
-                cx,
-            ),
-            row(
-                "icons/set_theme.svg",
-                tr("Theme", "Тема"),
-                choice(
-                    "set-theme",
-                    &[
-                        (Theme::Light, tr("Light", "Светлая")),
-                        (Theme::Dark, tr("Dark", "Тёмная")),
-                    ],
-                    s.theme,
-                    root,
-                    cx,
-                    |s, v| s.theme = v,
-                ),
-            ),
-            row(
-                "icons/set_blur.svg",
-                tr("Blur", "Размытие"),
-                toggle("set-blur", s.general.blur, root, cx, |s, v| {
-                    s.general.blur = v
-                }),
-            ),
-            row(
-                "icons/search.svg",
-                tr("Zoom", "Масштаб"),
-                zoom_control(root, cx),
-            ),
-            row(
-                "icons/set_dock.svg",
-                tr("Dock width", "Ширина дока"),
-                choice(
-                    "set-dock",
-                    &[
-                        (Dock::Normal, tr("Normal", "Обычный")),
-                        (Dock::Wide, tr("Wide", "Широкий")),
-                    ],
-                    s.dock,
-                    root,
-                    cx,
-                    |s, v| s.dock = v,
-                ),
-            ),
-        ],
+        appearance_rows,
         Some(tr(
             "Without blur, panels get a solid fill and the GPU does less work. Blur also turns off while the window is in the background.",
             "Без размытия панели получают сплошную заливку, а видеокарта меньше нагружается. Размытие также выключается, пока окно в фоне.",
@@ -709,6 +751,13 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 tr("Likes tab", "Вкладка «Лайки»"),
                 toggle("set-likes", s.titlebar.show_likes, root, cx, |s, v| {
                     s.titlebar.show_likes = v
+                }),
+            ),
+            row(
+                "icons/library.svg",
+                tr("Library tab", "Вкладка «Библиотека»"),
+                toggle("set-library", s.titlebar.show_library, root, cx, |s, v| {
+                    s.titlebar.show_library = v
                 }),
             ),
         ],

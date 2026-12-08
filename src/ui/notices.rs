@@ -245,7 +245,9 @@ pub fn popup(root: &Root, cx: &mut Context<Root>) -> Option<gpui::AnyElement> {
             .id("notice-popup")
             .absolute()
             .top(px(56. - 8. * (1. - shown)))
-            .right(px(140.))
+            .right(px(140.
+                + root.bar_pads().1
+                + if root.bar_split() { 44. } else { 0. }))
             .w(px(POPUP))
             .opacity(shown)
             .occlude()

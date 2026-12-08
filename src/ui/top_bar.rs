@@ -28,10 +28,18 @@ pub fn render(
         .is_some_and(|id| page == Page::People(People::Likes, id));
     let back = !root.history.is_empty()
         && !own_likes
-        && !matches!(page, Page::Home | Page::Feed | Page::Likes);
+        && !matches!(page, Page::Home | Page::Feed | Page::Library(_));
     let left = root.settings.titlebar.buttons_side == crate::settings::Side::Left;
     let room = if left { 12. } else { 96. };
-    let account = account(account_state, room, fades, root.bell_hovered.clone(), cx);
+    let split = root.bar_split();
+    let account = account(
+        account_state,
+        room,
+        fades,
+        root.bell_hovered.clone(),
+        split,
+        cx,
+    );
     let controls = window_controls(
         window,
         fades,
@@ -53,10 +61,32 @@ pub fn render(
         .items_center()
         .window_control_area(WindowControlArea::Drag)
         .children(before)
-        .child(navigation(root, back, !left, cx))
+        .child(div().flex_none().w(px(root.bar_pads().0)))
+        .child(
+            div()
+                .relative()
+                .child(navigation(root, back, !left, cx))
+                .child(edge_probe(root.bar_room.clone(), true)),
+        )
         .child(div().flex_1())
-        .children(update(root, cx))
-        .child(account)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .children(update(root, cx))
+                .child(account)
+                .child(edge_probe(root.bar_room.clone(), false)),
+        )
+        .child(div().flex_none().w(px(root.bar_pads().1)))
+        .when(split, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .pr(px(12.))
+                    .child(settings_button(fades, cx)),
+            )
+        })
         .children(after)
         .child(
             div()
@@ -99,12 +129,22 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
             badge: None,
             label: crate::i18n::tr("Likes").into(),
             icon: Some("icons/heart.svg"),
-            active: page == Page::Likes
-                || root
-                    .library
-                    .user_id
-                    .is_some_and(|id| page == Page::People(People::Likes, id)),
+            active: root
+                .library
+                .user_id
+                .is_some_and(|id| page == Page::People(People::Likes, id)),
             on_click: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| this.open_likes(cx))),
+        });
+    }
+    if root.signed_in_now() && root.settings.titlebar.show_library {
+        choices.push(switch::Choice {
+            badge: None,
+            label: crate::i18n::tr("Library").into(),
+            icon: Some("icons/library.svg"),
+            active: matches!(page, Page::Library(_)),
+            on_click: Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.open(Page::Library(super::Lib::Overview), cx)
+            })),
         });
     }
     div()
@@ -208,14 +248,41 @@ fn back_button(enabled: bool, fades: &Fades, cx: &mut Context<Root>) -> impl Int
 const SEARCH_NARROW: f32 = 200.;
 const SEARCH_WIDE: f32 = 384.;
 
+fn edge_probe(room: std::rc::Rc<std::cell::Cell<(f32, f32)>>, start: bool) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            let (nav, account) = room.get();
+            let next = if start {
+                (f32::from(bounds.origin.x + bounds.size.width), account)
+            } else {
+                (nav, f32::from(bounds.origin.x))
+            };
+            if (next.0 - nav).abs() > 0.5 || (next.1 - account).abs() > 0.5 {
+                room.set(next);
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElement {
     let fades = &root.fades;
     let input = root.search_input.read(cx);
     let open = input.focus_handle().is_focused(window) || !input.text().is_empty();
     let target = if open { 1. } else { 0. };
     fades.glide("search-open", target, Duration::from_millis(340), target);
-    let width =
-        SEARCH_NARROW + (SEARCH_WIDE - SEARCH_NARROW) * fades.value_or("search-open", target);
+    let (nav, account) = root.bar_room.get();
+    let center = f32::from(window.viewport_size().width) / 2.;
+    let room = if account > nav && nav > 0. {
+        (2. * (center - nav).min(account - center) - 24.).max(SEARCH_NARROW)
+    } else {
+        SEARCH_WIDE
+    };
+    let wide = SEARCH_WIDE.min(room);
+    let width = SEARCH_NARROW + (wide - SEARCH_NARROW) * fades.value_or("search-open", target);
     let hovered = root.field_hovered.clone();
     let fade = fades.hover("search");
     let focus = root.search_input.read(cx).focus_handle().clone();
@@ -255,11 +322,18 @@ pub struct Account {
     pub menu: bool,
 }
 
+fn settings_button(fades: &Fades, cx: &mut Context<Root>) -> gpui::Stateful<gpui::Div> {
+    round_button("settings", "icons/sidebar.svg", fades)
+        .on_hover(fades.hover("settings"))
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx)))
+}
+
 fn account(
     account: Account,
     room: f32,
     fades: &Fades,
     bell: std::rc::Rc<std::cell::Cell<bool>>,
+    split: bool,
     cx: &mut Context<Root>,
 ) -> AnyElement {
     let row = div().flex().items_center().gap(px(8.)).pr(px(12.));
@@ -299,11 +373,7 @@ fn account(
             })
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_notices(cx))),
     )
-    .child(
-        round_button("settings", "icons/sidebar.svg", fades)
-            .on_hover(fades.hover("settings"))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_settings(cx))),
-    )
+    .when(!split, |el| el.child(settings_button(fades, cx)))
     .child(
         div()
             .relative()
@@ -566,16 +636,10 @@ fn window_control(
     fades: &Fades,
 ) -> AnyElement {
     let hover = fades.value(id);
-    let (background, color) = if area == WindowControlArea::Close {
-        (
-            theme::mix(theme::close_clear(), theme::close_hover(), hover),
-            theme::mix(theme::fg_2(), theme::icon_hover(), hover),
-        )
+    let color = if area == WindowControlArea::Close {
+        theme::mix(theme::fg_2(), theme::close_hover(), hover)
     } else {
-        (
-            theme::mix(theme::clear(), theme::glass_hover(), hover),
-            theme::mix(theme::fg_2(), theme::fg(), hover),
-        )
+        theme::mix(theme::fg_2(), theme::fg(), hover)
     };
     div()
         .id(id)
@@ -588,7 +652,6 @@ fn window_control(
         .font_family(theme::ICON_FONT)
         .text_size(px(10.))
         .text_color(color)
-        .bg(background)
         .window_control_area(area)
         .occlude()
         .on_hover(fades.hover(id))

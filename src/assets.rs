@@ -13,6 +13,13 @@ macro_rules! icons {
 }
 
 icons!(
+    "grid",
+    "list",
+    "library",
+    "edit",
+    "image",
+    "copy",
+    "close",
     "home",
     "update",
     "feed",

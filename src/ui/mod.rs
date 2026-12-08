@@ -7,9 +7,11 @@ mod field;
 mod home;
 mod input;
 mod lazy;
+mod library;
 mod notices;
 mod pages;
 mod player;
+mod profile;
 mod scroll;
 mod settings;
 mod side;
@@ -69,6 +71,9 @@ const PAGE_FADE: Duration = Duration::from_millis(220);
 const PAGE_SHIFT: f32 = 8.;
 const RESTART_THRESHOLD_MS: u64 = 3000;
 const STALE: Duration = Duration::from_secs(120);
+const LIBRARY_CONTEXTS: usize = 30;
+const LIBRARY_FOLLOWING: usize = 60;
+const LIBRARY_HISTORY: usize = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -79,9 +84,67 @@ pub enum Page {
     Search,
     Playlist(u64),
     People(People, u64),
-    History,
     Notifications,
+    Library(Lib),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Owned {
+    All,
+    Created,
+    Liked,
+}
+
+pub fn matches_words(words: &[&str], title: &str, subtitle: &str) -> bool {
+    words.is_empty() || {
+        let haystack = format!("{title} {subtitle}").to_lowercase();
+        words.iter().all(|word| haystack.contains(word))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lib {
+    Overview,
     Likes,
+    Playlists,
+    Albums,
+    Stations,
+    Following,
+    History,
+}
+
+impl Lib {
+    pub const ALL: [Lib; 7] = [
+        Lib::Overview,
+        Lib::Likes,
+        Lib::Playlists,
+        Lib::Albums,
+        Lib::Stations,
+        Lib::Following,
+        Lib::History,
+    ];
+
+    pub fn label(self) -> &'static str {
+        crate::i18n::tr(match self {
+            Lib::Overview => "Overview",
+            Lib::Likes => "Likes",
+            Lib::Playlists => "Playlists",
+            Lib::Albums => "Albums",
+            Lib::Stations => "Stations",
+            Lib::Following => "Following",
+            Lib::History => "History",
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct LibraryView {
+    contexts: Vec<api::Recent>,
+    history: Vec<Item>,
+    collection: api::Collection,
+    following: Vec<api::Profile>,
+    loading: bool,
+    loaded: Option<Instant>,
 }
 
 pub enum Updating {
@@ -252,6 +315,7 @@ pub struct Root {
     wanted: std::cell::RefCell<Vec<String>>,
     frame: u64,
     heroes: HashMap<String, Arc<RenderImage>>,
+    profile: profile::State,
     ambients: HashMap<String, (Arc<RenderImage>, Arc<RenderImage>)>,
     ambient_live: Cell<bool>,
     ambient_tick: bool,
@@ -266,7 +330,9 @@ pub struct Root {
     waves: HashMap<String, Arc<Vec<f32>>>,
     comment: Comment,
     copied: Option<u64>,
+    liked_sets: HashSet<String>,
     start_ratio: Option<f32>,
+    play_source: Option<List>,
     wave_scrub: Option<WaveScrub>,
     wave_hover: Option<(String, f32)>,
     wave_live: Cell<Option<(u64, Instant)>>,
@@ -291,6 +357,8 @@ pub struct Root {
     viewport: f32,
     people_counts: Option<(u64, [Option<u64>; 3])>,
     grid_width: Rc<std::cell::Cell<f32>>,
+    library_view: LibraryView,
+    likes_grid: bool,
     viewport_h: f32,
     sticky: side::Sticky,
     feed_side: bool,
@@ -321,6 +389,7 @@ pub struct Root {
     filter_menu: bool,
     profile_menu: bool,
     bell_hovered: Rc<Cell<bool>>,
+    bar_room: Rc<Cell<(f32, f32)>>,
     title_copied: bool,
     track_view: Option<TrackView>,
     playlist_view: Option<PlaylistView>,
@@ -333,6 +402,10 @@ pub struct Root {
     search_input: gpui::Entity<input::TextInput>,
     likes_view: Option<LikesView>,
     likes_filter: gpui::Entity<input::TextInput>,
+    library_filter: gpui::Entity<input::TextInput>,
+    width_input: gpui::Entity<input::TextInput>,
+    library_query: String,
+    playlist_kind: Owned,
     likes_query: String,
     placeholders: Option<bool>,
     field_hovered: Rc<Cell<bool>>,
@@ -388,7 +461,21 @@ pub struct NowPlaying {
     failed: bool,
     protected: bool,
     request: u64,
+    source: Option<List>,
+    tab: Option<(u64, api::Tab)>,
+    more: Option<Continuation>,
+    autoplay: bool,
 }
+
+struct Continuation {
+    user: u64,
+    next: Option<String>,
+    started: bool,
+    loading: bool,
+    resume: bool,
+}
+
+const QUEUE_AHEAD: usize = 3;
 
 impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -408,6 +495,7 @@ impl Root {
             wanted: std::cell::RefCell::new(Vec::new()),
             frame: 0,
             heroes: HashMap::new(),
+            profile: profile::State::default(),
             ambients: HashMap::new(),
             ambient_live: Cell::new(false),
             ambient_tick: false,
@@ -429,7 +517,9 @@ impl Root {
                 reply: None,
             },
             copied: None,
+            liked_sets: HashSet::new(),
             start_ratio: None,
+            play_source: None,
             wave_scrub: None,
             wave_hover: None,
             wave_live: Cell::new(None),
@@ -455,6 +545,8 @@ impl Root {
             viewport: 0.,
             people_counts: None,
             grid_width: Rc::default(),
+            library_view: LibraryView::default(),
+            likes_grid: true,
             viewport_h: 0.,
             sticky: Default::default(),
             feed_side: false,
@@ -466,6 +558,7 @@ impl Root {
             settings_screen: settings::Screen::Main,
             rpc_details: cx
                 .new(|cx| input::TextInput::new("{title}", crate::settings::TEMPLATE_MAX, cx)),
+            width_input: cx.new(|cx| input::TextInput::new("1240", 4, cx)),
             rpc_state: cx
                 .new(|cx| input::TextInput::new("{artist}", crate::settings::TEMPLATE_MAX, cx)),
             icon_images: settings::icon_images(window.scale_factor()),
@@ -486,6 +579,7 @@ impl Root {
             filter_menu: false,
             profile_menu: false,
             bell_hovered: Rc::new(Cell::new(false)),
+            bar_room: Rc::new(Cell::new((0., 0.))),
             title_copied: false,
             track_view: None,
             playlist_view: None,
@@ -495,12 +589,17 @@ impl Root {
             suggested_offset: 0,
             user_view: None,
             search_view: None,
-            search_input: cx
-                .new(|cx| input::TextInput::new(crate::i18n::tr("Search or paste a link"), SEARCH_MAX, cx)),
+            search_input: cx.new(|cx| {
+                input::TextInput::new(crate::i18n::tr("Search or paste a link"), SEARCH_MAX, cx)
+            }),
             likes_view: None,
             likes_filter: cx
                 .new(|cx| input::TextInput::new(crate::i18n::tr("Find in likes"), SEARCH_MAX, cx)),
             likes_query: String::new(),
+            library_filter: cx
+                .new(|cx| input::TextInput::new(crate::i18n::tr("Search"), SEARCH_MAX, cx)),
+            library_query: String::new(),
+            playlist_kind: Owned::All,
             placeholders: None,
             field_hovered: Rc::new(Cell::new(false)),
             focus: cx.focus_handle(),
@@ -519,6 +618,13 @@ impl Root {
             .update(cx, |input, cx| input.set_text(&details, cx));
         root.rpc_state
             .update(cx, |input, cx| input.set_text(&state, cx));
+        let width = root
+            .settings
+            .content_width
+            .unwrap_or(crate::settings::CONTENT_WIDTH)
+            .to_string();
+        root.width_input
+            .update(cx, |input, cx| input.set_text(&width, cx));
         let handle = cx.entity().downgrade();
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() && window.focused(cx).is_none() {
@@ -570,9 +676,18 @@ impl Root {
     }
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        let sibling = match (self.page, page) {
+            (Page::Library(_), Page::Library(_)) => true,
+            (Page::People(from, a), Page::People(to, b)) => {
+                a == b && from != People::Likers && to != People::Likers
+            }
+            _ => false,
+        };
         self.page = page;
-        self.fades.jump(PAGE, 0.);
-        self.fades.tween(PAGE, 1., PAGE_FADE, 0.);
+        if !sibling {
+            self.fades.jump(PAGE, 0.);
+            self.fades.tween(PAGE, 1., PAGE_FADE, 0.);
+        }
         match page {
             Page::Track(id) if self.track_view.as_ref().is_none_or(|view| view.id != id) => {
                 self.detail_scroll.reset();
@@ -604,14 +719,20 @@ impl Root {
             | Page::User(_)
             | Page::Search
             | Page::Playlist(_)
-            | Page::People(..)
-            | Page::History => self.detail_scroll.reset(),
+            | Page::People(..) => self.detail_scroll.reset(),
             Page::Notifications => {
                 self.detail_scroll.reset();
                 self.load_notifications(cx);
             }
-            Page::Likes => {
+            Page::Library(_) => {
                 self.detail_scroll.reset();
+                if self
+                    .library_view
+                    .loaded
+                    .is_none_or(|at| at.elapsed() > STALE)
+                {
+                    self.load_library_view(cx);
+                }
                 let stale = self
                     .likes_view
                     .as_ref()
@@ -771,11 +892,12 @@ impl Root {
                 self.load_notifications(cx);
                 self.refreshing = None;
             }
-            Page::Likes => {
+            Page::Library(_) => {
                 self.load_likes(false, cx);
+                self.load_library_view(cx);
                 self.refreshing = None;
             }
-            Page::Search | Page::History => self.refreshing = None,
+            Page::Search => self.refreshing = None,
             _ => {
                 self.refresh_liked(cx);
                 self.reload(page, cx);
@@ -1155,8 +1277,74 @@ impl Root {
     fn open_likes(&mut self, cx: &mut Context<Self>) {
         match self.library.user_id {
             Some(id) => self.open(Page::People(People::Likes, id), cx),
-            None => self.open(Page::Likes, cx),
+            None => self.open(Page::Library(Lib::Likes), cx),
         }
+    }
+
+    fn load_library_view(&mut self, cx: &mut Context<Self>) {
+        let Some(user) = self.library.user_id else {
+            return;
+        };
+        if self.library_view.loading {
+            return;
+        }
+        self.library_view.loading = true;
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let (contexts, history, collection, following) = cx
+                .background_executor()
+                .spawn(async move {
+                    std::thread::scope(|scope| {
+                        let contexts = scope.spawn(|| session.contexts(LIBRARY_CONTEXTS));
+                        let collection = scope.spawn(|| session.collection());
+                        let following = scope.spawn(|| session.followings(user, LIBRARY_FOLLOWING));
+                        let history = scope.spawn(|| session.play_history(LIBRARY_HISTORY));
+                        (
+                            joined(contexts),
+                            joined(history),
+                            joined(collection),
+                            joined(following),
+                        )
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                let mut images: Vec<String> = contexts
+                    .iter()
+                    .filter_map(|recent| match recent {
+                        api::Recent::Item(item) => item.artwork.clone(),
+                        api::Recent::User(user) => user.avatar.clone(),
+                    })
+                    .collect();
+                images.extend(
+                    collection
+                        .playlists
+                        .iter()
+                        .chain(&collection.albums)
+                        .chain(&collection.stations)
+                        .filter_map(|item| item.artwork.clone()),
+                );
+                images.extend(following.iter().filter_map(|person| person.avatar.clone()));
+                images.extend(history.iter().filter_map(|item| item.artwork.clone()));
+                let waves: Vec<String> = history
+                    .iter()
+                    .filter_map(|item| item.waveform.clone())
+                    .collect();
+                this.request_waves(waves, cx);
+                this.library_view = LibraryView {
+                    contexts,
+                    history,
+                    collection,
+                    following,
+                    loading: false,
+                    loaded: Some(Instant::now()),
+                };
+                this.request_images(images, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn load_people(&mut self, kind: People, id: u64, quiet: bool, cx: &mut Context<Self>) {
@@ -1167,11 +1355,19 @@ impl Root {
                 .as_ref()
                 .is_some_and(|view| view.kind == kind && view.id == id);
         if !keep {
+            let (owner, avatar) = self
+                .people_view
+                .as_ref()
+                .filter(|view| {
+                    view.id == id && (view.kind == People::Likers) == (kind == People::Likers)
+                })
+                .map(|view| (view.owner.clone(), view.avatar.clone()))
+                .unwrap_or_default();
             self.people_view = Some(PeopleView {
                 kind,
                 id,
-                owner: None,
-                avatar: None,
+                owner,
+                avatar,
                 people: Vec::new(),
                 items: Vec::new(),
                 next: None,
@@ -1319,6 +1515,51 @@ impl Root {
             Page::Playlist(key) => Some((key, set)),
             _ => None,
         }
+    }
+
+    fn playing_set(&self, item: &Item) -> bool {
+        self.set_detail(item).is_some_and(|(key, _)| {
+            self.now
+                .as_ref()
+                .is_some_and(|now| now.source == Some(List::Set(key)))
+        })
+    }
+
+    fn play_set(&mut self, item: Item, cx: &mut Context<Self>) {
+        if self.playing_set(&item) {
+            self.toggle(cx);
+            return;
+        }
+        if let Some((key, _)) = self.set_detail(&item) {
+            self.play_list(List::Set(key), 0, cx);
+            return;
+        }
+        let session = self.session.clone();
+        let urn = item.id.clone();
+        cx.spawn(async move |this, cx| {
+            let detail = cx
+                .background_executor()
+                .spawn(async move { session.playlist(&urn, false).ok() })
+                .await;
+            let Some(detail) = detail else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                let images = detail
+                    .tracks
+                    .iter()
+                    .take(SET_ROWS)
+                    .filter_map(|item| item.artwork.clone())
+                    .collect();
+                this.sets.insert(item.id.clone(), Arc::new(detail));
+                this.request_images(images, cx);
+                if let Some((key, _)) = this.set_detail(&item) {
+                    this.play_list(List::Set(key), 0, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn request_sets(&mut self, items: &[Item], cx: &mut Context<Self>) {
@@ -1525,6 +1766,9 @@ impl Root {
                     .iter()
                     .filter_map(|item| item.waveform.clone())
                     .collect();
+                let decor = profile
+                    .as_ref()
+                    .map(|profile| (profile.banner.clone(), profile.avatar.clone()));
                 view.profile = profile;
                 let sets = all.clone();
                 view.tabs.insert(api::Tab::All, all);
@@ -1545,6 +1789,16 @@ impl Root {
                 this.request_sets(&sets, cx);
                 this.request_images(images, cx);
                 this.request_waves(waves, cx);
+                if let Some((banner, avatar)) = decor {
+                    match banner {
+                        Some(banner) => this.request_banner(banner, cx),
+                        None => {
+                            if let Some(avatar) = avatar {
+                                this.request_hero(avatar, cx)
+                            }
+                        }
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -1605,6 +1859,7 @@ impl Root {
                     .filter_map(|item| item.waveform.clone())
                     .collect();
                 let sets = items.clone();
+                let user = view.id;
                 let list = view.tabs.entry(tab).or_default();
                 let seen: HashSet<String> = list.iter().map(|item| item.id.clone()).collect();
                 list.extend(items.into_iter().filter(|item| !seen.contains(&item.id)));
@@ -1616,6 +1871,13 @@ impl Root {
                     view.more = false;
                 } else if view.tab == tab {
                     view.tab_loading = false;
+                }
+                if this
+                    .now
+                    .as_ref()
+                    .is_some_and(|now| now.tab == Some((user, tab)))
+                {
+                    this.extend_queue(List::Profile, &sets);
                 }
                 this.request_sets(&sets, cx);
                 this.request_images(images, cx);
@@ -1757,7 +2019,7 @@ impl Root {
                 .and_then(|view| view.detail.as_ref())
                 .map(|detail| detail.tracks.clone())
                 .unwrap_or_default(),
-            List::History => self.shelf_items("recent").to_vec(),
+            List::History => self.history_items().into_iter().cloned().collect(),
             List::Set(key) => self
                 .set_for(key)
                 .map(|set| set.tracks.clone())
@@ -1800,7 +2062,165 @@ impl Root {
 
     fn play_list(&mut self, list: List, index: usize, cx: &mut Context<Self>) {
         let items = self.list_items(list);
+        self.play_source = Some(list);
         self.play(&items, index, cx);
+        self.play_source = None;
+    }
+
+    fn likes_source(list: Option<List>) -> bool {
+        matches!(list, Some(List::Liked | List::MyLikes))
+    }
+
+    fn extend_queue(&mut self, source: List, items: &[Item]) {
+        let Some(now) = self.now.as_mut().filter(|now| match source {
+            List::Liked | List::MyLikes => Self::likes_source(now.source),
+            other => now.source == Some(other),
+        }) else {
+            return;
+        };
+        let known: HashSet<String> = now.queue.iter().map(|item| item.id.clone()).collect();
+        let fresh: Vec<Item> = items
+            .iter()
+            .filter(|item| item.track_id.is_some() && !known.contains(&item.id))
+            .cloned()
+            .collect();
+        now.original.extend(fresh.iter().cloned());
+        now.queue.extend(fresh);
+    }
+
+    fn top_up_queue(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_ref() else {
+            return;
+        };
+        if now.index + QUEUE_AHEAD < now.queue.len() {
+            return;
+        }
+        if Self::likes_source(now.source) {
+            if self.likes_view.is_none() {
+                self.load_likes(false, cx);
+            } else if self
+                .likes_view
+                .as_ref()
+                .is_some_and(|view| !view.loading && view.next.is_some())
+            {
+                self.load_likes(true, cx);
+            }
+        } else if let Some(more) = now
+            .more
+            .as_ref()
+            .filter(|more| !more.loading && (!more.started || more.next.is_some()))
+        {
+            let (user, next, request) = (more.user, more.next.clone(), now.request);
+            self.continue_likes(user, next, request, cx);
+        } else if let Some((user, tab)) = now.tab
+            && let Some(next) = self
+                .user_view
+                .as_ref()
+                .filter(|view| view.id == user && !view.more)
+                .and_then(|view| view.next.get(&tab).cloned())
+        {
+            self.load_tab(tab, Some(next), cx);
+        }
+    }
+
+    fn continue_likes(
+        &mut self,
+        user: u64,
+        next: Option<String>,
+        request: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(more) = self.now.as_mut().and_then(|now| now.more.as_mut()) {
+            more.loading = true;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let (items, next) = cx
+                .background_executor()
+                .spawn(async move { session.user_tab_page(user, api::Tab::Likes, next.as_deref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(now) = this.now.as_mut().filter(|now| now.request == request) else {
+                    return;
+                };
+                let Some(more) = now.more.as_mut() else {
+                    return;
+                };
+                more.loading = false;
+                more.started = true;
+                more.next = next.filter(|_| !items.is_empty());
+                let resume = std::mem::take(&mut more.resume);
+                let finished = more.next.is_none();
+                let known: HashSet<u64> =
+                    now.queue.iter().filter_map(|item| item.track_id).collect();
+                let fresh: Vec<Item> = items
+                    .into_iter()
+                    .filter(|item| item.track_id.is_some_and(|id| !known.contains(&id)))
+                    .collect();
+                let images: Vec<String> = fresh
+                    .iter()
+                    .filter_map(|item| item.artwork.clone())
+                    .collect();
+                let added = !fresh.is_empty();
+                now.original.extend(fresh.iter().cloned());
+                now.queue.extend(fresh);
+                this.request_images(images, cx);
+                if resume {
+                    if added {
+                        this.advance(false, cx);
+                    } else if finished {
+                        this.autoplay_related(cx);
+                    } else if let Some(more) = this.now.as_mut().and_then(|now| now.more.as_mut()) {
+                        more.resume = true;
+                    }
+                }
+                this.top_up_queue(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn autoplay_related(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_mut().filter(|now| !now.autoplay) else {
+            return;
+        };
+        let Some(track_id) = now.queue.get(now.index).and_then(|item| item.track_id) else {
+            return;
+        };
+        now.autoplay = true;
+        let request = now.request;
+        let played: HashSet<u64> = now.queue.iter().filter_map(|item| item.track_id).collect();
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let related = cx
+                .background_executor()
+                .spawn(async move { session.related(track_id) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(now) = this.now.as_mut().filter(|now| now.request == request) else {
+                    return;
+                };
+                now.autoplay = false;
+                let Some(next) = related
+                    .into_iter()
+                    .find(|item| item.track_id.is_some_and(|id| !played.contains(&id)))
+                else {
+                    return;
+                };
+                let art = next.artwork.clone();
+                now.original.push(next.clone());
+                now.queue.push(next);
+                now.index = now.queue.len() - 1;
+                this.start_current(cx);
+                if let Some(url) = art {
+                    this.request_images(vec![url], cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn play_list_at(&mut self, list: List, index: usize, ratio: f32, cx: &mut Context<Self>) {
@@ -1824,6 +2244,45 @@ impl Root {
             .position(|item| item.id == chosen_id)
             .unwrap_or(0);
         let request = self.now.as_ref().map_or(0, |now| now.request + 1);
+        let source = self.play_source;
+        let (queue, index) = match source {
+            Some(List::MyLikes) => match self.likes_view.as_ref() {
+                Some(view) if !view.items.is_empty() => {
+                    let full: Vec<Item> = view
+                        .items
+                        .iter()
+                        .filter(|item| item.track_id.is_some())
+                        .cloned()
+                        .collect();
+                    match full.iter().position(|item| item.id == chosen_id) {
+                        Some(found) => (full, found),
+                        None => (queue, index),
+                    }
+                }
+                _ => (queue, index),
+            },
+            _ => (queue, index),
+        };
+        let tab = match source {
+            Some(List::Profile) => self.user_view.as_ref().map(|view| (view.id, view.tab)),
+            _ => None,
+        };
+        let liker = match source {
+            Some(List::Likes) => self.user_view.as_ref().map(|view| view.id),
+            Some(List::People) => self
+                .people_view
+                .as_ref()
+                .filter(|view| view.kind == People::Likes)
+                .map(|view| view.id),
+            _ => None,
+        };
+        let more = liker.map(|user| Continuation {
+            user,
+            next: None,
+            started: false,
+            loading: false,
+            resume: false,
+        });
         let original = queue.clone();
         let (queue, index) = if self.shuffle {
             shuffled(&queue, index)
@@ -1838,8 +2297,13 @@ impl Root {
             failed: false,
             protected: false,
             request,
+            source,
+            tab,
+            more,
+            autoplay: false,
         });
         self.start_current(cx);
+        self.top_up_queue(cx);
     }
 
     fn shuffle_list(&mut self, list: List, cx: &mut Context<Self>) {
@@ -1857,6 +2321,53 @@ impl Root {
             .nth(pick)
             .map_or(0, |(index, _)| index);
         self.play(&items, index, cx);
+    }
+
+    fn history_items(&self) -> Vec<&Item> {
+        if self.page != Page::Library(Lib::History) {
+            return self.shelf_items("recent").iter().collect();
+        }
+        let items: &[Item] = if self.library_view.history.is_empty() {
+            self.shelf_items("recent")
+        } else {
+            &self.library_view.history
+        };
+        let query = self.library_query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        items
+            .iter()
+            .filter(|item| matches_words(&words, &item.title, &item.subtitle))
+            .collect()
+    }
+
+    fn note_played(&mut self, item: Item, cx: &mut Context<Self>) {
+        let Some(track) = item.track_id else {
+            return;
+        };
+        if self.library.user_id.is_none() {
+            return;
+        }
+        let session = self.session.clone();
+        cx.background_spawn(async move {
+            let _ = session.add_play(track);
+        })
+        .detach();
+        let place = |list: &mut Vec<Item>, cap: usize| {
+            list.retain(|old| old.track_id != Some(track));
+            list.insert(0, item.clone());
+            list.truncate(cap);
+        };
+        if let Some(shelf) = self
+            .library
+            .shelves
+            .iter_mut()
+            .find(|shelf| shelf.id == "recent")
+        {
+            place(&mut shelf.items, 24);
+        }
+        if !self.library_view.history.is_empty() {
+            place(&mut self.library_view.history, LIBRARY_HISTORY);
+        }
     }
 
     fn liked_items(&self) -> Vec<&Item> {
@@ -1922,11 +2433,20 @@ impl Root {
                             .collect();
                         let seen: HashSet<String> =
                             view.items.iter().map(|item| item.id.clone()).collect();
-                        view.items
-                            .extend(items.into_iter().filter(|item| !seen.contains(&item.id)));
+                        let fresh: Vec<Item> = items
+                            .into_iter()
+                            .filter(|item| !seen.contains(&item.id))
+                            .collect();
+                        view.items.extend(fresh.iter().cloned());
                         view.next = next;
                         view.failed = false;
+                        let waves: Vec<String> = fresh
+                            .iter()
+                            .filter_map(|item| item.waveform.clone())
+                            .collect();
+                        this.extend_queue(List::Liked, &fresh);
                         this.request_images(images, cx);
+                        this.request_waves(waves, cx);
                     }
                     Err(_) => {
                         if offset.is_none() {
@@ -1996,7 +2516,7 @@ impl Root {
     }
 
     fn more_likes_if_near_end(&mut self, cx: &mut Context<Self>) {
-        if self.page != Page::Likes
+        if !matches!(self.page, Page::Library(Lib::Likes))
             || self
                 .likes_view
                 .as_ref()
@@ -2023,6 +2543,15 @@ impl Root {
     }
 
     fn start_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(played) = self
+            .now
+            .as_ref()
+            .and_then(|now| now.queue.get(now.index))
+            .filter(|item| item.track_id.is_some())
+            .cloned()
+        {
+            self.note_played(played, cx);
+        }
         let Some(now) = self.now.as_mut() else {
             return;
         };
@@ -2163,9 +2692,19 @@ impl Root {
         if now.index + 1 < now.queue.len() {
             now.index += 1;
             self.start_current(cx);
+            self.top_up_queue(cx);
         } else if wrap && !now.queue.is_empty() {
             now.index = 0;
             self.start_current(cx);
+        } else if let Some(more) = now
+            .more
+            .as_mut()
+            .filter(|more| more.loading || !more.started || more.next.is_some())
+        {
+            more.resume = true;
+            self.top_up_queue(cx);
+        } else {
+            self.autoplay_related(cx);
         }
     }
 
@@ -2221,6 +2760,85 @@ impl Root {
         if let Some(track) = self.current_track() {
             self.toggle_like_for(track, window, cx);
         }
+    }
+
+    fn load_liked_sets(&mut self, cx: &mut Context<Self>) {
+        if self.library.user_id.is_none() {
+            return;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { session.liked_sets() })
+                .await;
+            if let Some(found) = found {
+                this.update(cx, |this, cx| {
+                    this.liked_sets = found;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn item_liked(&self, item: &Item) -> bool {
+        match item.track_id {
+            Some(track) => self.library.liked.contains(&track),
+            None => self.liked_sets.contains(&item.id),
+        }
+    }
+
+    pub fn item_likeable(item: &Item) -> bool {
+        item.track_id.is_some()
+            || item.id.starts_with("soundcloud:playlists:")
+            || item.id.starts_with("soundcloud:system-playlists:")
+    }
+
+    pub fn link_key(item: &Item) -> u64 {
+        item.track_id.unwrap_or_else(|| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            item.id.hash(&mut hasher);
+            hasher.finish() | (1 << 63)
+        })
+    }
+
+    fn toggle_item_like(&mut self, item: &Item, window: &Window, cx: &mut Context<Self>) {
+        if let Some(track) = item.track_id {
+            self.toggle_like_for(track, window, cx);
+            return;
+        }
+        let Some(user) = self.library.user_id else {
+            self.sign_in(window, cx);
+            return;
+        };
+        let urn = item.id.clone();
+        let liked = !self.liked_sets.contains(&urn);
+        if liked {
+            self.liked_sets.insert(urn.clone());
+        } else {
+            self.liked_sets.remove(&urn);
+        }
+        self.library_view.loaded = None;
+        cx.notify();
+        let request = urn.clone();
+        self.perform(
+            move |session| session.set_like_action(user, &request, liked),
+            window.bounds(),
+            cx,
+            move |this, done, cx| {
+                if !done {
+                    if liked {
+                        this.liked_sets.remove(&urn);
+                    } else {
+                        this.liked_sets.insert(urn);
+                    }
+                    cx.notify();
+                }
+            },
+        );
     }
 
     fn toggle_like_for(&mut self, track: u64, window: &Window, cx: &mut Context<Self>) {
@@ -2445,6 +3063,7 @@ impl Root {
                     let feed = this.library.feed.clone();
                     this.request_sets(&feed, cx);
                     this.load_notifications(cx);
+                    this.load_liked_sets(cx);
                     if this.settings.general.check_updates_on_startup
                         && this.requested.insert("update-check".to_owned())
                     {
@@ -2755,6 +3374,23 @@ impl Root {
         cx.notify();
     }
 
+    fn settle_width_input(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let input = self.width_input.read(cx);
+        if input.focus_handle().is_focused(window) {
+            return;
+        }
+        let current = self
+            .settings
+            .content_width
+            .unwrap_or(crate::settings::CONTENT_WIDTH)
+            .clamp(crate::settings::CONTENT_MIN, crate::settings::CONTENT_MAX);
+        let shown = current.to_string();
+        if input.text().trim() != shown {
+            self.width_input
+                .update(cx, |input, cx| input.set_text(&shown, cx));
+        }
+    }
+
     fn sync_inputs(&mut self, cx: &mut Context<Self>) {
         let details = self.rpc_details.read(cx).text();
         let state = self.rpc_state.read(cx).text();
@@ -2766,9 +3402,26 @@ impl Root {
             cx.background_spawn(async move { crate::settings::save_latest(settings) })
                 .detach();
         }
+        self.sync_permalink(cx);
+        let typed = self.width_input.read(cx).text().trim().parse::<u32>().ok();
+        if let Some(width) = typed.filter(|width| {
+            (crate::settings::CONTENT_MIN..=crate::settings::CONTENT_MAX).contains(width)
+                && self
+                    .settings
+                    .content_width
+                    .unwrap_or(crate::settings::CONTENT_WIDTH)
+                    != *width
+        }) {
+            self.settings.content_width = Some(width);
+            self.save_settings(cx);
+        }
         let query = self.likes_filter.read(cx).text();
         if query != self.likes_query {
             self.likes_query = query.to_owned();
+        }
+        let query = self.library_filter.read(cx).text();
+        if query != self.library_query {
+            self.library_query = query.to_owned();
         }
         let russian = crate::i18n::ru();
         if self.placeholders == Some(russian) {
@@ -2783,6 +3436,9 @@ impl Root {
         });
         self.likes_filter.update(cx, |input, _| {
             input.set_placeholder(crate::i18n::tr("Find in likes"))
+        });
+        self.library_filter.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::tr("Search"))
         });
     }
 
@@ -2800,6 +3456,8 @@ impl Root {
             &self.rpc_state,
             &self.search_input,
             &self.likes_filter,
+            &self.library_filter,
+            &self.width_input,
             &self.comment.input,
         ]
         .into_iter()
@@ -2938,8 +3596,41 @@ impl Root {
         cx.notify();
     }
 
+    pub fn bar_split(&self) -> bool {
+        self.settings.content_bar && self.settings.content_limit().is_some() && self.signed_in_now()
+    }
+
+    pub fn bar_pads(&self) -> (f32, f32) {
+        let shift = match self.settings.content_limit() {
+            Some(limit) if self.settings.content_bar => ((self.viewport - limit) / 2.).max(0.),
+            _ => return (0., 0.),
+        };
+        let titlebar = &self.settings.titlebar;
+        let mac = titlebar.window_buttons == crate::settings::Buttons::Macos;
+        let left = titlebar.buttons_side == crate::settings::Side::Left;
+        let traffic = 14. * 3. + 9. * 2. + 10. + theme::EDGE;
+        let (before, nav) = match (left, mac) {
+            (false, _) => (0., theme::EDGE),
+            (true, true) => (traffic, 12.),
+            (true, false) => (12. + 40. * 3. + 4. * 2. + 8., 12.),
+        };
+        let after = match (left, mac) {
+            (true, _) => 0.,
+            (false, true) => traffic,
+            (false, false) => 40. * 3. + 4. * 2. + 12.,
+        };
+        let account = 12. + if self.bar_split() { 32. + 12. } else { 0. };
+        (
+            (shift + theme::EDGE - before - nav).max(0.),
+            (shift + theme::EDGE - after - account).max(0.),
+        )
+    }
+
     fn wide(&self) -> bool {
-        self.viewport >= SIDE_MIN
+        self.settings
+            .content_limit()
+            .map_or(self.viewport, |limit| self.viewport.min(limit))
+            >= SIDE_MIN
     }
 
     fn focus_comment(&mut self, track: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -3080,10 +3771,10 @@ impl Root {
             }
             (State::Loading, Page::Home) => home::placeholder().into_any_element(),
             (State::Loading, Page::Feed) => feed::placeholder().into_any_element(),
-            (_, Page::Likes) if !self.signed_in_now() => {
+            (_, Page::Library(_)) if !self.signed_in_now() => {
                 connect::sign_in_prompt(&self.fades, cx).into_any_element()
             }
-            (_, Page::Likes) => pages::likes(self, cx).into_any_element(),
+            (_, Page::Library(tab)) => library::render(tab, self, cx).into_any_element(),
             (State::Ready, Page::Home) => home::render(self, cx).into_any_element(),
             (State::Ready, Page::Feed) => feed::render(self, cx).into_any_element(),
             (_, Page::Track(_)) => pages::track(self, cx).into_any_element(),
@@ -3091,7 +3782,6 @@ impl Root {
             (_, Page::Search) => pages::search(self, cx).into_any_element(),
             (_, Page::Playlist(_)) => pages::playlist(self, cx).into_any_element(),
             (_, Page::People(..)) => pages::people(self, cx).into_any_element(),
-            (_, Page::History) => pages::history(self, cx).into_any_element(),
             (_, Page::Notifications) => notices::page(self, cx).into_any_element(),
         }
     }
@@ -3141,15 +3831,19 @@ impl Render for Root {
         let shown = self.fades.value_or(PAGE, 1.).clamp(0., 1.);
         let width = f32::from(window.viewport_size().width);
         self.viewport = width;
+        self.settle_width_input(window, cx);
         self.sync_inputs(cx);
         let target = if self.settings_open { 1. } else { 0. };
         self.fades
             .glide("settings-open", target, Duration::from_millis(380), target);
         let panel = self.fades.value_or("settings-open", target);
         self.viewport_h = f32::from(window.viewport_size().height);
+        let limit = self.settings.content_limit();
         let content = div()
             .flex_1()
             .min_h_0()
+            .w_full()
+            .when_some(limit, |el, limit| el.max_w(px(limit)))
             .flex()
             .flex_col()
             .opacity(shown)
@@ -3198,6 +3892,7 @@ impl Render for Root {
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .when(limit.is_some(), |el| el.items_center())
                         .child(content)
                         .when(self.state == State::Ready, |el| {
                             el.child(match self.page {
@@ -3219,6 +3914,7 @@ impl Render for Root {
             .when(panel > 0.01, |el| {
                 el.child(settings::overlay(self, panel, cx))
             })
+            .children(profile::overlays(self, cx))
             .child(top_bar::render(self, account, window, cx))
             .children(notices::popup(self, cx))
     }

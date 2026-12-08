@@ -93,6 +93,7 @@ pub struct Titlebar {
     pub show_logo: bool,
     pub show_feed: bool,
     pub show_likes: bool,
+    pub show_library: bool,
 }
 
 impl Default for Titlebar {
@@ -103,17 +104,41 @@ impl Default for Titlebar {
             show_logo: true,
             show_feed: true,
             show_likes: true,
+            show_library: true,
         }
+    }
+}
+
+pub const CONTENT_WIDTH: u32 = 1240;
+pub const CONTENT_MIN: u32 = 1240;
+pub const CONTENT_MAX: u32 = 3840;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Content {
+    Limited,
+    #[default]
+    #[serde(other)]
+    Full,
+}
+
+impl Settings {
+    pub fn content_limit(&self) -> Option<f32> {
+        (self.content == Content::Limited).then(|| {
+            self.content_width
+                .unwrap_or(CONTENT_WIDTH)
+                .clamp(CONTENT_MIN, CONTENT_MAX) as f32
+        })
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Dock {
-    Wide,
+    Normal,
     #[default]
     #[serde(other)]
-    Normal,
+    Wide,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -179,6 +204,9 @@ pub struct Settings {
     pub general: General,
     pub titlebar: Titlebar,
     pub dock: Dock,
+    pub content: Content,
+    pub content_width: Option<u32>,
+    pub content_bar: bool,
     pub discord: Discord,
     pub volume: Option<f32>,
     pub zoom: Option<f32>,

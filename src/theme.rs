@@ -132,10 +132,6 @@ pub fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
     }
 }
 
-pub fn close_clear() -> Rgba {
-    rgba(0xc42b1c00)
-}
-
 pub fn fade(color: Rgba, opacity: f32) -> Rgba {
     Rgba {
         a: color.a * opacity.clamp(0., 1.),
