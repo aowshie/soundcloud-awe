@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::num::NonZero;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -25,6 +25,136 @@ const TICK: Duration = Duration::from_millis(10);
 const PLAY_TICK: Duration = Duration::from_millis(50);
 const PAUSE_TICK: Duration = Duration::from_millis(250);
 const WEB_IDLE: Duration = Duration::from_secs(60);
+pub const MAX_GAIN: f32 = 6.25;
+const KNEE: f32 = 0.9;
+const CEILING: f32 = 0.95;
+const RELEASE_SECONDS: f32 = 0.06;
+const DRIVE: f32 = 0.7;
+const BASS_DRIVE: f32 = 1.2;
+const BASS_HZ: f32 = 80.;
+const BASS_DB: f32 = 18.;
+const BASS_RAMP: f32 = 1. / 4096.;
+const MAX_CHANNELS: usize = 8;
+
+static BOOST: AtomicU32 = AtomicU32::new(0x3f80_0000);
+static BASS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_bass(on: bool) {
+    BASS.store(on, Ordering::Relaxed);
+}
+
+struct Shelf {
+    b: [f32; 3],
+    a: [f32; 2],
+    state: [[f32; 4]; MAX_CHANNELS],
+    mix: f32,
+    target: f32,
+    channel: usize,
+    channels: usize,
+}
+
+impl Shelf {
+    fn new(rate: u32, channels: usize) -> Self {
+        let gain = 10f32.powf(BASS_DB / 40.);
+        let w0 = std::f32::consts::TAU * BASS_HZ / rate.max(1) as f32;
+        let (sin, cos) = w0.sin_cos();
+        let alpha = sin / 2. * std::f32::consts::SQRT_2;
+        let root = 2. * gain.sqrt() * alpha;
+        let a0 = (gain + 1.) + (gain - 1.) * cos + root;
+        Self {
+            b: [
+                gain * ((gain + 1.) - (gain - 1.) * cos + root) / a0,
+                2. * gain * ((gain - 1.) - (gain + 1.) * cos) / a0,
+                gain * ((gain + 1.) - (gain - 1.) * cos - root) / a0,
+            ],
+            a: [
+                -2. * ((gain - 1.) + (gain + 1.) * cos) / a0,
+                ((gain + 1.) + (gain - 1.) * cos - root) / a0,
+            ],
+            state: [[0.; 4]; MAX_CHANNELS],
+            mix: 0.,
+            target: 0.,
+            channel: 0,
+            channels: channels.clamp(1, MAX_CHANNELS),
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.mix == 0. && self.target == 0.
+    }
+
+    fn step(&mut self) -> usize {
+        let channel = self.channel;
+        self.channel = (channel + 1) % self.channels;
+        channel
+    }
+
+    fn process(&mut self, channel: usize, sample: f32) -> f32 {
+        let s = &mut self.state[channel];
+        let wet = self.b[0] * sample + self.b[1] * s[0] + self.b[2] * s[1]
+            - self.a[0] * s[2]
+            - self.a[1] * s[3];
+        *s = [sample, s[0], wet, s[2]];
+        if self.mix != self.target {
+            self.mix = if self.mix < self.target {
+                (self.mix + BASS_RAMP).min(self.target)
+            } else {
+                (self.mix - BASS_RAMP).max(self.target)
+            };
+        }
+        sample + (wet - sample) * self.mix
+    }
+}
+
+struct Leveler {
+    reduction: f32,
+    release: f32,
+}
+
+impl Leveler {
+    fn new(rate: u32, channels: usize) -> Self {
+        let samples = RELEASE_SECONDS * rate.max(1) as f32 * channels.max(1) as f32;
+        Self {
+            reduction: 1.,
+            release: 1. - (-1. / samples).exp(),
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.reduction >= 0.9999
+    }
+
+    fn process(&mut self, sample: f32, ceiling: f32) -> f32 {
+        let size = sample.abs();
+        let wanted = if size > ceiling { ceiling / size } else { 1. };
+        if wanted < self.reduction {
+            self.reduction = wanted;
+        } else {
+            self.reduction += (wanted - self.reduction) * self.release;
+        }
+        drive(sample * self.reduction, ceiling)
+    }
+}
+
+fn drive(sample: f32, ceiling: f32) -> f32 {
+    if ceiling <= 1. {
+        return limit(sample);
+    }
+    sample.tanh() / ceiling.tanh()
+}
+
+fn ceiling(gain: f32, bass: bool) -> f32 {
+    CEILING + DRIVE * (gain - 1.).max(0.) + if bass { BASS_DRIVE } else { 0. }
+}
+
+fn limit(sample: f32) -> f32 {
+    let size = sample.abs();
+    if size <= KNEE {
+        return sample;
+    }
+    let room = 1. - KNEE;
+    sample.signum() * (KNEE + room * ((size - KNEE) / room).tanh())
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Status {
@@ -187,13 +317,23 @@ impl Audio {
         }
     }
 
-    pub fn set_volume(&self, volume: f32) {
-        let volume = volume.clamp(0., 1.);
+    pub fn set_volume(&self, gain: f32) {
+        let gain = if gain.is_finite() {
+            gain.clamp(0., MAX_GAIN)
+        } else {
+            1.
+        };
+        BOOST.store(gain.max(1.).to_bits(), Ordering::Relaxed);
+        let volume = gain.min(1.);
         self.volume.set(volume);
         if let Some(widget) = &self.web.borrow().widget {
             widget.volume(volume);
         }
         let _ = self.commands.send(Command::Volume(volume));
+    }
+
+    pub fn web(&self) -> bool {
+        self.web.borrow().active()
     }
 
     pub fn status(&self) -> Status {
@@ -286,6 +426,10 @@ struct QueueSource {
     cursor: usize,
     channels: ChannelCount,
     rate: SampleRate,
+    gain: f32,
+    ceiling: f32,
+    shelf: Shelf,
+    leveler: Leveler,
 }
 
 impl Iterator for QueueSource {
@@ -309,9 +453,24 @@ impl Iterator for QueueSource {
             self.queue
                 .played
                 .fetch_add(self.chunk.len() as u64, Ordering::Relaxed);
+            self.gain = f32::from_bits(BOOST.load(Ordering::Relaxed));
+            let bass = BASS.load(Ordering::Relaxed);
+            self.ceiling = ceiling(self.gain, bass);
+            self.shelf.target = if bass { 1. } else { 0. };
         }
-        let sample = self.chunk[self.cursor];
+        let mut sample = self.chunk[self.cursor];
         self.cursor += 1;
+        let channel = self.shelf.step();
+        let shaped = !self.shelf.idle();
+        if shaped {
+            sample = self.shelf.process(channel, sample);
+        }
+        if shaped || self.gain > 1. || !self.leveler.idle() {
+            return Some(
+                self.leveler
+                    .process(sample * self.gain.max(1.), self.ceiling),
+            );
+        }
         Some(sample)
     }
 }
@@ -438,6 +597,10 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 cursor: 0,
                 channels,
                 rate,
+                gain: 1.,
+                ceiling: CEILING,
+                shelf: Shelf::new(rate.get(), channels.get() as usize),
+                leveler: Leveler::new(rate.get(), channels.get() as usize),
             });
             playback.attached = true;
             if !paused {

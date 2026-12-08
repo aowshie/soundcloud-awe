@@ -257,7 +257,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex_col()
                 .relative()
                 .child(feed::wave("detail", List::Detail, 0, root, item, cx))
-                .children(view.and_then(|view| wave_marks(item, view, root, cx))),
+                .children(view.and_then(|view| wave_marks(item, view, root))),
         )
         .when(total > 0, |el| {
             el.child(
@@ -367,6 +367,17 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .children(stat(item.plays, crate::i18n::tr("plays")))
         .children(stat(item.comments, crate::i18n::tr("comments")))
         .children(stat(detail.reposts, crate::i18n::tr("reposts")));
+    let tips = view.is_some_and(|view| !view.timed.is_empty())
+        && item.duration_ms > 0
+        && !(item.track_id.is_some() && root.comment.track == item.track_id);
+    let tip_target = if tips { 1. } else { 0. };
+    root.fades.glide(
+        "wave-tip-room",
+        tip_target,
+        std::time::Duration::from_millis(280),
+        tip_target,
+    );
+    let tip_room = root.fades.value_or("wave-tip-room", tip_target);
     let hero = div()
         .relative()
         .flex_none()
@@ -386,7 +397,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .gap(px(16.))
                 .child(top)
                 .child(div().flex_1().flex().items_end().child(meta))
-                .child(wave)
+                .child(wave.mb(px(TIP_ROOM * tip_room)))
                 .child(bar),
         )
         .child(artwork(root.hero(item.artwork.as_ref()), HERO, 12.));
@@ -526,6 +537,7 @@ fn heading_text(text: String) -> impl IntoElement {
 const MARK: f32 = 16.;
 const MARK_GROW: f32 = 0.6;
 const MARK_BUBBLE: f32 = 300.;
+const TIP_ROOM: f32 = 22.;
 const MARK_SLOT: f32 = 0.012;
 const MARK_MAX: usize = 90;
 const LIVE_WINDOW: u64 = 4000;
@@ -584,12 +596,7 @@ fn wave_live(
     next.map(|(id, _)| id)
 }
 
-fn wave_marks(
-    item: &Item,
-    view: &super::TrackView,
-    root: &Root,
-    cx: &mut Context<Root>,
-) -> Option<gpui::AnyElement> {
+fn wave_marks(item: &Item, view: &super::TrackView, root: &Root) -> Option<gpui::AnyElement> {
     let timed = &view.timed;
     let duration = item.duration_ms;
     if duration == 0 || timed.is_empty() {
@@ -651,7 +658,7 @@ fn wave_marks(
                 .into_any_element(),
         );
         if shown > 0.01 {
-            bubbles.push(wave_bubble(comment, view, ratio, end, shown, key, root, cx));
+            bubbles.push(wave_bubble(comment, ratio, end, shown));
         }
     }
     Some(
@@ -665,122 +672,34 @@ fn wave_marks(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn wave_bubble(
     comment: &crate::api::CommentEntry,
-    view: &super::TrackView,
     ratio: f32,
     end: bool,
     shown: f32,
-    key: SharedString,
-    root: &Root,
-    cx: &mut Context<Root>,
 ) -> gpui::AnyElement {
-    let (count, liked) = view
-        .comment_likes
-        .get(&comment.id)
-        .copied()
-        .unwrap_or((0, false));
-    let comment_id = comment.id;
-    let like_key = SharedString::from(format!("wave-like-{comment_id}"));
-    let like_hover = root.fades.value(&like_key);
-    let like = root
-        .fades
-        .pressable(div().id(like_key.clone()), &like_key)
-        .relative()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(2.))
-        .cursor_pointer()
-        .on_hover(root.fades.hover(like_key.clone()))
-        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            this.toggle_comment_like(comment_id, window, cx)
-        }))
-        .child(
-            svg()
-                .path(if liked {
-                    "icons/heart_fill.svg"
-                } else {
-                    "icons/heart.svg"
-                })
-                .size(px(16.))
-                .text_color(if liked {
-                    theme::accent()
-                } else {
-                    theme::mix(theme::fg_3(), theme::fg(), like_hover)
-                }),
-        )
-        .when(count > 0, |el| {
-            el.child(
-                div()
-                    .text_size(px(11.))
-                    .line_height(px(14.))
-                    .text_color(theme::fg_3())
-                    .child(compact(count)),
-            )
-        });
-    let card = div()
-        .id(SharedString::from(format!("wave-bubble-{comment_id}")))
-        .occlude()
-        .on_hover(root.fades.hover(key))
-        .w(px(MARK_BUBBLE))
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .relative()
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(theme::stroke())
-        .child(super::glass_fade(12., 0., shown))
-        .child(
-            div()
-                .relative()
-                .flex_none()
-                .size(px(28.))
-                .rounded_full()
-                .overflow_hidden()
-                .bg(theme::glass())
-                .child(artwork(root.image(comment.avatar.as_ref(), 28.), 28., 14.)),
-        )
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(comment.user.clone()),
-                )
-                .child(
-                    div()
-                        .text_color(theme::fg_2())
-                        .line_clamp(3)
-                        .child(comment.body.clone()),
-                ),
-        )
-        .child(like);
+    let edge = MARK / 2.;
     gpui::deferred(
         div()
             .absolute()
             .top(gpui::relative(1.))
-            .mt(px(MARK * (1. + MARK_GROW) / 2. + 6. - 4. * (1. - shown)))
+            .mt(px(MARK * (1. + MARK_GROW) / 2. + 4. - 4. * (1. - shown)))
             .left(gpui::relative(ratio))
-            .when(!end, |el| el.ml(px(-14.)))
-            .when(end, |el| el.ml(px(14. - MARK_BUBBLE)))
+            .when(!end, |el| el.ml(px(-edge)))
+            .when(end, |el| el.ml(px(edge - MARK_BUBBLE)))
             .w(px(MARK_BUBBLE))
+            .flex()
+            .when(end, |el| el.justify_end())
             .opacity(shown)
-            .child(card),
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .text_color(theme::fg())
+                    .truncate()
+                    .child(comment.body.clone()),
+            ),
     )
     .with_priority(3)
     .into_any_element()

@@ -9,6 +9,8 @@ pub fn tr(text: &'static str) -> &'static str {
         "LATEST COMMENTS" => "ПОСЛЕДНИЕ КОММЕНТАРИИ",
         "FANS ALSO LIKE" => "ФАНАТЫ ТАКЖЕ СЛУШАЮТ",
         "Refresh" => "Обновить",
+        "bass boost" => "басс буст",
+        "max 100% for this track" => "макс. 100% для этого трека",
         "Follow" => "Подписаться",
         "View all" => "Все",
         "Nothing here yet." => "Здесь пока пусто.",
