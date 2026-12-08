@@ -7,6 +7,8 @@ pub fn tr(text: &'static str) -> &'static str {
         "ARTISTS YOU SHOULD FOLLOW" => "РЕКОМЕНДУЕМЫЕ АРТИСТЫ",
         "Search" => "Поиск",
         "LATEST COMMENTS" => "ПОСЛЕДНИЕ КОММЕНТАРИИ",
+        "FANS ALSO LIKE" => "ФАНАТЫ ТАКЖЕ СЛУШАЮТ",
+        "Refresh" => "Обновить",
         "Follow" => "Подписаться",
         "View all" => "Все",
         "Nothing here yet." => "Здесь пока пусто.",

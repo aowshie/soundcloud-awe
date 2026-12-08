@@ -50,6 +50,17 @@ const COMMENT_MAX: usize = 1000;
 const SEARCH_MAX: usize = 200;
 const HISTORY_MAX: usize = 32;
 const SIDE_ITEMS: usize = 3;
+
+fn people_kind(kind: People) -> Option<api::PeopleKind> {
+    match kind {
+        People::Likes => None,
+        People::Followers => Some(api::PeopleKind::Followers),
+        People::Following => Some(api::PeopleKind::Following),
+        People::Likers => Some(api::PeopleKind::Likers),
+    }
+}
+const FOLLOWER_FACES: usize = 8;
+const FANS_LIMIT: usize = 12;
 pub const SET_ROWS: usize = 5;
 pub const HERO: f32 = 280.;
 const PAGE: &str = "page";
@@ -139,6 +150,8 @@ pub struct PeopleView {
     avatar: Option<String>,
     people: Vec<api::Profile>,
     items: Vec<Item>,
+    next: Option<String>,
+    more: bool,
     loading: bool,
 }
 
@@ -153,6 +166,9 @@ pub struct UserView {
     links: Vec<api::Link>,
     likes: Vec<Item>,
     followings: Vec<api::Profile>,
+    followers: Vec<api::Profile>,
+    fans: Vec<api::Profile>,
+    fans_at: usize,
     comments: Vec<api::UserComment>,
     loading: bool,
 }
@@ -272,6 +288,8 @@ pub struct Root {
     history: Vec<Page>,
     switch_spans: switch::Spans,
     viewport: f32,
+    people_counts: Option<(u64, [Option<u64>; 3])>,
+    grid_width: Rc<std::cell::Cell<f32>>,
     viewport_h: f32,
     sticky: side::Sticky,
     feed_side: bool,
@@ -433,6 +451,8 @@ impl Root {
             history: Vec::new(),
             switch_spans: Default::default(),
             viewport: 0.,
+            people_counts: None,
+            grid_width: Rc::default(),
             viewport_h: 0.,
             sticky: Default::default(),
             feed_side: false,
@@ -497,8 +517,13 @@ impl Root {
         root.rpc_state
             .update(cx, |input, cx| input.set_text(&state, cx));
         let handle = cx.entity().downgrade();
-        cx.observe_window_activation(window, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && window.focused(cx).is_none() {
+                window.focus(&this.focus, cx);
+            }
+            cx.notify()
+        })
+        .detach();
         window.on_window_should_close(cx, move |_, cx| {
             let Some(root) = handle.upgrade() else {
                 return true;
@@ -1146,33 +1171,37 @@ impl Root {
                 avatar: None,
                 people: Vec::new(),
                 items: Vec::new(),
+                next: None,
+                more: false,
                 loading: true,
             });
         }
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
-            let (owner, avatar, people, items) = cx
+            let (owner, avatar, counts, (people, next), items) = cx
                 .background_executor()
                 .spawn(async move {
                     std::thread::scope(|scope| {
                         let head = scope.spawn(|| match kind {
                             People::Likers => session
                                 .track(id)
-                                .map(|detail| (detail.item.title, detail.item.artwork))
+                                .map(|detail| (detail.item.title, detail.item.artwork, None))
                                 .unwrap_or_default(),
                             _ => session
                                 .profile(id)
-                                .map(|profile| (profile.name, profile.avatar))
+                                .map(|profile| {
+                                    let counts =
+                                        [profile.likes, profile.followings, profile.followers];
+                                    (profile.name, profile.avatar, Some(counts))
+                                })
                                 .unwrap_or_default(),
                         });
-                        let (people, items) = match kind {
-                            People::Likes => (Vec::new(), session.all_likes(id, 2000)),
-                            People::Following => (session.followings(id, 60), Vec::new()),
-                            People::Followers => (session.followers(id, 60), Vec::new()),
-                            People::Likers => (session.likers(id, 60), Vec::new()),
+                        let (people, items) = match people_kind(kind) {
+                            None => ((Vec::new(), None), session.all_likes(id, 2000)),
+                            Some(kind) => (session.people_page(kind, id, None), Vec::new()),
                         };
-                        let (owner, avatar) = joined(head);
-                        (owner, avatar, people, items)
+                        let (owner, avatar, counts) = joined(head);
+                        (owner, avatar, counts, people, items)
                     })
                 })
                 .await;
@@ -1188,17 +1217,19 @@ impl Root {
                 else {
                     return;
                 };
-                let mut images: Vec<String> =
-                    people.iter().filter_map(|p| p.avatar.clone()).collect();
-                images.extend(items.iter().filter_map(|item| item.artwork.clone()));
-                images.extend(avatar.clone());
+                let images: Vec<String> = avatar.iter().cloned().collect();
                 let waves = items
                     .iter()
                     .filter_map(|item| item.waveform.clone())
                     .collect();
                 view.owner = (!owner.is_empty()).then_some(owner);
+                if let Some(counts) = counts {
+                    this.people_counts = Some((id, counts));
+                }
                 view.avatar = avatar;
                 view.people = people;
+                view.next = next;
+                view.more = false;
                 view.items = items;
                 view.loading = false;
                 this.request_images(images, cx);
@@ -1432,13 +1463,16 @@ impl Root {
                 links: Vec::new(),
                 likes: Vec::new(),
                 followings: Vec::new(),
+                followers: Vec::new(),
+                fans: Vec::new(),
+                fans_at: 0,
                 comments: Vec::new(),
                 loading: true,
             });
         }
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
-            let (profile, (all, next), likes, followings, comments, links) = cx
+            let (profile, (all, next), likes, followings, comments, links, followers, fans) = cx
                 .background_executor()
                 .spawn(async move {
                     std::thread::scope(|scope| {
@@ -1447,6 +1481,8 @@ impl Root {
                         let followings = scope.spawn(|| session.followings(id, SIDE_ITEMS));
                         let comments = scope.spawn(|| session.user_comments(id, SIDE_ITEMS));
                         let links = scope.spawn(|| session.links(id));
+                        let followers = scope.spawn(|| session.followers(id, FOLLOWER_FACES));
+                        let fans = scope.spawn(|| session.fans_also_like(id, FANS_LIMIT));
                         let mut likes = session.user_tab(id, api::Tab::Likes);
                         likes.truncate(SIDE_ITEMS);
                         (
@@ -1456,6 +1492,8 @@ impl Root {
                             joined(followings),
                             joined(comments),
                             joined(links),
+                            joined(followers),
+                            joined(fans),
                         )
                     })
                 })
@@ -1471,6 +1509,8 @@ impl Root {
                 let mut images: Vec<String> = profile
                     .iter()
                     .chain(&followings)
+                    .chain(&followers)
+                    .chain(&fans)
                     .filter_map(|person| person.avatar.clone())
                     .collect();
                 images.extend(
@@ -1490,6 +1530,11 @@ impl Root {
                 }
                 view.likes = likes;
                 view.followings = followings;
+                view.followers = followers;
+                if view.fans.len() != fans.len() {
+                    view.fans_at = 0;
+                }
+                view.fans = fans;
                 view.comments = comments;
                 view.links = links;
                 view.loading = false;
@@ -1502,6 +1547,15 @@ impl Root {
             .ok();
         })
         .detach();
+    }
+
+    fn next_fans(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.user_view.as_mut()
+            && view.fans.len() > SIDE_ITEMS
+        {
+            view.fans_at = (view.fans_at + SIDE_ITEMS) % view.fans.len();
+            cx.notify();
+        }
     }
 
     fn select_tab(&mut self, tab: api::Tab, cx: &mut Context<Self>) {
@@ -1597,7 +1651,7 @@ impl Root {
         if query.is_empty() {
             return;
         }
-        window.blur(cx);
+        window.focus(&self.focus, cx);
         self.search_input.update(cx, |input, cx| input.clear(cx));
         self.search_view = Some(SearchView {
             query: query.clone(),
@@ -1848,6 +1902,59 @@ impl Root {
                         view.next = None;
                     }
                 }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn more_people_if_near_end(&mut self, cx: &mut Context<Self>) {
+        let Page::People(kind, id) = self.page else {
+            return;
+        };
+        let Some(api_kind) = people_kind(kind) else {
+            return;
+        };
+        let Some(next) = self
+            .people_view
+            .as_ref()
+            .filter(|view| view.kind == kind && view.id == id && !view.loading && !view.more)
+            .and_then(|view| view.next.clone())
+        else {
+            return;
+        };
+        let handle = &self.detail_scroll.handle;
+        let left = f32::from(handle.max_offset().y) + f32::from(handle.offset().y);
+        if left >= 1600. {
+            return;
+        }
+        if let Some(view) = self.people_view.as_mut() {
+            view.more = true;
+        }
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let (people, next) = cx
+                .background_executor()
+                .spawn(async move { session.people_page(api_kind, id, Some(&next)) })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(view) = this
+                    .people_view
+                    .as_mut()
+                    .filter(|view| view.kind == kind && view.id == id)
+                else {
+                    return;
+                };
+                let known: HashSet<u64> = view.people.iter().map(|person| person.id).collect();
+                let fresh = people.len();
+                view.people.extend(
+                    people
+                        .into_iter()
+                        .filter(|person| !known.contains(&person.id)),
+                );
+                view.next = next.filter(|_| fresh > 0);
+                view.more = false;
                 cx.notify();
             })
             .ok();
@@ -2840,7 +2947,7 @@ impl Root {
         if self.field_hovered.get() {
             return;
         }
-        window.blur(cx);
+        window.focus(&self.focus, cx);
         if self.comment.track.is_some() && self.comment.input.read(cx).text().is_empty() {
             self.comment.track = None;
         }
@@ -2977,6 +3084,7 @@ impl Render for Root {
         }
         self.more_likes_if_near_end(cx);
         self.more_user_if_near_end(cx);
+        self.more_people_if_near_end(cx);
         if self.ambient_live.replace(false) && !self.ambient_tick && window.is_window_active() {
             self.ambient_tick = true;
             cx.spawn(async move |this, cx| {
@@ -3023,14 +3131,11 @@ impl Render for Root {
                 this.zoom_to(this.zoom - ZOOM_STEP, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| this.zoom_to(1., window, cx)))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-                    if !this.typing(window, cx) {
-                        window.focus(&this.focus, cx);
-                    }
-                }),
-            )
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                if !this.typing(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }))
             .size_full()
             .relative()
             .bg(theme::bg())

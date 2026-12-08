@@ -77,6 +77,7 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
     let page = root.page;
     let fades = &root.fades;
     let mut choices = vec![switch::Choice {
+        badge: None,
         label: crate::i18n::tr("Home").into(),
         icon: Some("icons/home.svg"),
         active: page == Page::Home,
@@ -84,6 +85,7 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
     }];
     if root.settings.titlebar.show_feed {
         choices.push(switch::Choice {
+            badge: None,
             label: crate::i18n::tr("Feed").into(),
             icon: Some("icons/feed.svg"),
             active: page == Page::Feed,
@@ -94,6 +96,7 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
     }
     if root.signed_in_now() && root.settings.titlebar.show_likes {
         choices.push(switch::Choice {
+            badge: None,
             label: crate::i18n::tr("Likes").into(),
             icon: Some("icons/heart.svg"),
             active: page == Page::Likes
@@ -236,8 +239,8 @@ fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElem
         .on_action(
             cx.listener(|this, _: &super::input::Submit, window, cx| this.run_search(window, cx)),
         )
-        .on_action(cx.listener(|_, _: &super::input::Cancel, window, cx| {
-            window.blur(cx);
+        .on_action(cx.listener(|this, _: &super::input::Cancel, window, cx| {
+            window.focus(&this.focus, cx);
             cx.notify();
         }))
         .child(glass(18., fades.value("search")))

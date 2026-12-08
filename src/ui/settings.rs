@@ -137,6 +137,7 @@ fn choice<T: Copy + PartialEq + 'static>(
     let choices = options
         .iter()
         .map(|&(value, label)| switch::Choice {
+            badge: None,
             label: label.into(),
             icon: None,
             active: value == active,

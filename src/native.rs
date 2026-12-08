@@ -3,11 +3,10 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IsIconic, IsWindowVisible,
-    IsZoomed, PostMessageW,
-    SM_CXICON, SM_CXSMICON, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageW,
-    SetForegroundWindow, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WM_CLOSE, WM_SETICON,
+    CreateIcon, DestroyIcon, GetSystemMetrics, HICON, ICON_BIG, ICON_SMALL, IsIconic,
+    IsWindowVisible, IsZoomed, PostMessageW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowDisplayAffinity,
+    ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_CLOSE, WM_SETICON,
 };
 
 static OWNED: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];

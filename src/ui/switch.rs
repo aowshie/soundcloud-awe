@@ -17,6 +17,7 @@ pub type Spans = Rc<RefCell<HashMap<SharedString, Vec<(f32, f32)>>>>;
 
 pub struct Choice {
     pub label: SharedString,
+    pub badge: Option<SharedString>,
     pub icon: Option<&'static str>,
     pub active: bool,
     pub on_click: Click,
@@ -114,6 +115,11 @@ pub fn render(
                         .map(|path| svg().path(path).size(px(16.)).flex_none().text_color(color)),
                 )
                 .child(choice.label)
+                .children(
+                    choice
+                        .badge
+                        .map(|badge| div().text_color(theme::fg_3()).child(badge)),
+                )
         }));
     div()
         .relative()

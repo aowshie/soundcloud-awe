@@ -1113,12 +1113,25 @@ fn segments<T: Copy + PartialEq + 'static>(
     cx: &mut Context<Root>,
     select: impl Fn(&mut Root, T, &mut Context<Root>) + Clone + 'static,
 ) -> gpui::AnyElement {
+    counted_segments(id, options, active, |_| None, root, cx, select)
+}
+
+fn counted_segments<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: &[(T, &'static str)],
+    active: T,
+    badge: impl Fn(T) -> Option<SharedString>,
+    root: &Root,
+    cx: &mut Context<Root>,
+    select: impl Fn(&mut Root, T, &mut Context<Root>) + Clone + 'static,
+) -> gpui::AnyElement {
     let choices = options
         .iter()
         .map(|&(value, label)| {
             let select = select.clone();
             super::switch::Choice {
                 label: label.into(),
+                badge: badge(value),
                 icon: None,
                 active: value == active,
                 on_click: Box::new(
@@ -1329,6 +1342,67 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .children(view.likes.iter().enumerate().map(|(index, item)| {
                     side::track_row("side-like", List::Likes, index, item, true, root, cx)
                 })),
+        );
+    }
+    if !view.fans.is_empty() {
+        let shown = view.fans.len().min(3);
+        aside = aside.child(
+            side::block(12.)
+                .child(side::header(
+                    "side-fans-refresh",
+                    crate::i18n::tr("FANS ALSO LIKE").to_owned(),
+                    crate::i18n::tr("Refresh"),
+                    (view.fans.len() > shown)
+                        .then_some((|this, _, cx| this.next_fans(cx)) as side::Action),
+                    root,
+                    cx,
+                ))
+                .children(
+                    view.fans
+                        .iter()
+                        .cycle()
+                        .skip(view.fans_at)
+                        .take(shown)
+                        .enumerate()
+                        .map(|(index, person)| {
+                            side::person_row(
+                                "side-fan",
+                                index,
+                                person,
+                                Some(crate::i18n::tr("Follow")),
+                                root,
+                                cx,
+                            )
+                        }),
+                ),
+        );
+    }
+    if !view.followers.is_empty() {
+        aside = aside.child(
+            side::block(12.)
+                .child(side::header(
+                    "side-followers-all",
+                    format!(
+                        "{} {}",
+                        side::count(profile.followers),
+                        crate::i18n::noun(
+                            profile.followers.unwrap_or(0),
+                            crate::i18n::tr("followers")
+                        )
+                        .to_uppercase()
+                    )
+                    .trim()
+                    .to_owned(),
+                    crate::i18n::tr("View all"),
+                    Some(|this, _, cx| {
+                        if let Some(id) = this.user_view.as_ref().map(|view| view.id) {
+                            this.open(Page::People(People::Followers, id), cx)
+                        }
+                    }),
+                    root,
+                    cx,
+                ))
+                .child(side::faces("side-face", &view.followers, root, cx)),
         );
     }
     if !view.followings.is_empty() {
@@ -2190,10 +2264,30 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             (People::Following, crate::i18n::tr("Following")),
             (People::Followers, crate::i18n::tr("Followers")),
         ];
-        body = body.child(segments(
+        let counts = root
+            .people_counts
+            .filter(|(owner, _)| *owner == id)
+            .map(|(_, counts)| counts)
+            .or_else(|| {
+                root.user_view
+                    .as_ref()
+                    .and_then(|user| user.profile.as_ref())
+                    .filter(|profile| profile.id == id)
+                    .map(|profile| [profile.likes, profile.followings, profile.followers])
+            })
+            .unwrap_or_default();
+        body = body.child(counted_segments(
             "people-tab",
             &options,
             view.kind,
+            move |kind| {
+                let index = match kind {
+                    People::Likes => 0,
+                    People::Following => 1,
+                    _ => 2,
+                };
+                counts[index].map(|count| SharedString::from(compact(count)))
+            },
             root,
             cx,
             move |this, kind, cx| this.open(Page::People(kind, id), cx),
@@ -2242,14 +2336,59 @@ pub fn people(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .child(crate::i18n::tr("Nothing here yet.")),
         );
     }
+    let width = root.grid_width.get();
+    let columns = (((width + GRID_GAP) / (TILE + GRID_GAP)).floor() as usize).max(1);
+    let rows: Vec<SharedString> = view
+        .people
+        .chunks(columns)
+        .map(|row| SharedString::from(format!("{columns}-{}", row[0].id)))
+        .collect();
+    let probe = root.grid_width.clone();
     body.child(
-        div().flex().flex_wrap().gap(px(24.)).children(
-            view.people
-                .iter()
-                .map(|person| person_card(person, TILE, root, cx).into_any_element()),
-        ),
+        div()
+            .w_full()
+            .relative()
+            .child(super::lazy::list(
+                &root.lazy,
+                "people-grid",
+                &root.detail_scroll.handle,
+                rows,
+                TILE + 40.,
+                GRID_GAP,
+                |row| {
+                    div()
+                        .flex()
+                        .gap(px(GRID_GAP))
+                        .children(
+                            view.people
+                                .chunks(columns)
+                                .nth(row)
+                                .unwrap_or_default()
+                                .iter()
+                                .map(|person| {
+                                    person_card(person, TILE, root, cx).into_any_element()
+                                }),
+                        )
+                        .into_any_element()
+                },
+            ))
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let measured = f32::from(bounds.size.width);
+                        if (probe.replace(measured) - measured).abs() > 0.5 {
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            ),
     )
 }
+
+const GRID_GAP: f32 = 24.;
 
 pub fn history(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let items = root.shelf_items("recent");

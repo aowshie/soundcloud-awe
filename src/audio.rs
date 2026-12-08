@@ -362,9 +362,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
         };
         let received = match wait {
             Some(wait) => commands.recv_timeout(wait),
-            None => commands
-                .recv()
-                .map_err(|_| RecvTimeoutError::Disconnected),
+            None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match received {
             Ok(command) => {

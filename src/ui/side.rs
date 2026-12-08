@@ -57,7 +57,7 @@ pub fn sticky(
 }
 const ART: f32 = 48.;
 
-type Action = fn(&mut Root, &mut Window, &mut Context<Root>);
+pub type Action = fn(&mut Root, &mut Window, &mut Context<Root>);
 
 pub fn header(
     id: &'static str,
@@ -81,14 +81,7 @@ pub fn header(
             .cursor_pointer()
             .on_hover(root.fades.hover(id))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| action(this, window, cx)))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
-                    .child(title),
-            )
+            .child(title_line(title).text_color(theme::mix(theme::fg_2(), theme::fg(), hover)))
             .child(
                 svg()
                     .path("icons/chevron_right.svg")
@@ -101,14 +94,7 @@ pub fn header(
         .flex()
         .items_center()
         .justify_between()
-        .child(
-            div()
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(theme::fg_2())
-                .child(title),
-        )
+        .child(title_line(title).text_color(theme::fg_2()))
         .children(action.map(|action| {
             root.fades
                 .pressable(div().id(id), id)
@@ -125,6 +111,14 @@ pub fn header(
                 .child(link)
         }))
         .into_any_element()
+}
+
+fn title_line(title: String) -> gpui::Div {
+    let line = div()
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .font_weight(FontWeight::BOLD);
+    line.child(title)
 }
 
 pub fn block(gap: f32) -> gpui::Div {
@@ -377,6 +371,48 @@ pub fn person_row(
                 cx,
             ))
         })
+        .into_any_element()
+}
+
+const FACE: f32 = 40.;
+const FACE_OVERLAP: f32 = 6.;
+
+pub fn faces(
+    prefix: &str,
+    people: &[Profile],
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> gpui::AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .children(people.iter().enumerate().map(|(index, person)| {
+            let key = SharedString::from(format!("{prefix}-{index}"));
+            let hover = root.fades.value(&key);
+            let id = person.id;
+            root.fades
+                .pressable(div().id(key.clone()), &key)
+                .flex_none()
+                .size(px(FACE))
+                .when(index > 0, |el| el.ml(px(-FACE_OVERLAP)))
+                .mt(px(-3. * hover))
+                .rounded_full()
+                .overflow_hidden()
+                .border_2()
+                .border_color(theme::bg())
+                .bg(theme::card())
+                .cursor_pointer()
+                .opacity(root.fades.dim(&key))
+                .on_hover(root.fades.hover(key.clone()))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)),
+                )
+                .child(artwork(
+                    root.image(person.avatar.as_ref(), FACE),
+                    FACE - 4.,
+                    (FACE - 4.) / 2.,
+                ))
+        }))
         .into_any_element()
 }
 

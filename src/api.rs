@@ -728,15 +728,7 @@ impl Session {
             path.push_str(offset);
         }
         let page: Page<Entry> = self.get(&path)?;
-        let next = page
-            .next_href
-            .as_deref()
-            .and_then(|href| {
-                href.split(['?', '&'])
-                    .find_map(|part| part.strip_prefix("offset="))
-            })
-            .filter(|offset| valid_offset(offset))
-            .map(str::to_owned);
+        let next = next_offset(page.next_href.as_deref());
         let items: Vec<Item> = page
             .collection
             .into_iter()
@@ -904,6 +896,12 @@ impl Session {
         self.people(&format!("/users/{user_id}/followers?limit={limit}"))
     }
 
+    pub fn fans_also_like(&self, user_id: u64, limit: usize) -> Vec<Profile> {
+        self.people(&format!(
+            "/users/{user_id}/relatedartists?creators_only=true&page_items={limit}&limit={limit}"
+        ))
+    }
+
     pub fn suggested(&self, offset: usize) -> Vec<Profile> {
         self.get::<Page<RawSuggestion>>(&format!(
             "/me/suggested/users/who_to_follow?limit=3&offset={offset}"
@@ -915,6 +913,33 @@ impl Session {
                 .collect()
         })
         .unwrap_or_default()
+    }
+
+    pub fn people_page(
+        &self,
+        kind: PeopleKind,
+        id: u64,
+        offset: Option<&str>,
+    ) -> (Vec<Profile>, Option<String>) {
+        let mut path = match kind {
+            PeopleKind::Followers => format!("/users/{id}/followers"),
+            PeopleKind::Following => format!("/users/{id}/followings"),
+            PeopleKind::Likers => format!("/tracks/{id}/likers"),
+        };
+        path.push_str("?limit=96&linked_partitioning=1");
+        if let Some(offset) = offset.filter(|offset| valid_offset(offset)) {
+            path.push_str("&offset=");
+            path.push_str(offset);
+        }
+        self.get::<Page<RawProfile>>(&path)
+            .map(|page| {
+                let next = next_offset(page.next_href.as_deref());
+                (
+                    page.collection.into_iter().filter_map(profile).collect(),
+                    next,
+                )
+            })
+            .unwrap_or_default()
     }
 
     fn people(&self, path: &str) -> Vec<Profile> {
@@ -1473,6 +1498,22 @@ fn notification(raw: RawActivity) -> Option<Notification> {
     })
 }
 
+#[derive(Clone, Copy)]
+pub enum PeopleKind {
+    Followers,
+    Following,
+    Likers,
+}
+
+fn next_offset(href: Option<&str>) -> Option<String> {
+    href.and_then(|href| {
+        href.split(['?', '&'])
+            .find_map(|part| part.strip_prefix("offset="))
+    })
+    .filter(|offset| valid_offset(offset))
+    .map(str::to_owned)
+}
+
 fn profile(raw: RawProfile) -> Option<Profile> {
     Some(Profile {
         id: raw.id?,
@@ -1733,5 +1774,34 @@ https://p.media-streaming.soundcloud.cloud/a/data001.m4s?x=1
         }
         let me = library.user_id.unwrap();
         println!("followers {}", session.followers(me, 5).len());
+    }
+
+    #[test]
+    #[ignore]
+    fn related_artists_load() {
+        let session = Session::new(crate::token::load());
+        let me = session.library().unwrap().user_id.unwrap();
+        println!("me related={}", session.fans_also_like(me, 12).len());
+        let (first, next) = session.people_page(PeopleKind::Followers, 1102200601, None);
+        let (second, last) =
+            session.people_page(PeopleKind::Followers, 1102200601, next.as_deref());
+        println!(
+            "followers pages {} {} more={} overlap={}",
+            first.len(),
+            second.len(),
+            last.is_some(),
+            second.iter().any(|p| first.iter().any(|q| q.id == p.id))
+        );
+        for person in session.followings(me, 6) {
+            let related = session.fans_also_like(person.id, 12);
+            println!(
+                "{} tracks={:?} followers={:?} related={} first={:?}",
+                person.id,
+                person.tracks,
+                person.followers,
+                related.len(),
+                related.first().map(|p| (&p.name, p.tracks))
+            );
+        }
     }
 }
