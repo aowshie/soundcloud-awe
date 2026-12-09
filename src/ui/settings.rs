@@ -7,7 +7,8 @@ use gpui::{
 use super::{Root, Updating, artwork, switch};
 use crate::i18n::ru;
 use crate::settings::{
-    AppIcon, Buttons, Content, Dock, Lang, OnPause, Settings, Side, StatusText, Theme, Timer,
+    AppIcon, Buttons, Content, Dock, Lang, OnPause, SearchPlace, Settings, Side, StatusText, Theme,
+    Timer,
 };
 use crate::theme;
 
@@ -759,6 +760,21 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 toggle("set-library", s.titlebar.show_library, root, cx, |s, v| {
                     s.titlebar.show_library = v
                 }),
+            ),
+            row(
+                "icons/search.svg",
+                tr("Search position", "Расположение поиска"),
+                choice(
+                    "set-search",
+                    &[
+                        (SearchPlace::Center, tr("Center", "По центру")),
+                        (SearchPlace::Right, tr("Right", "Справа")),
+                    ],
+                    s.titlebar.search,
+                    root,
+                    cx,
+                    |s, v| s.titlebar.search = v,
+                ),
             ),
         ],
         None,

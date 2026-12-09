@@ -88,15 +88,7 @@ pub fn render(
             )
         })
         .children(after)
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(search(root, window, cx)),
-        )
+        .child(search(root, window, cx))
 }
 
 fn icon(path: &'static str, size: f32) -> gpui::Svg {
@@ -247,17 +239,28 @@ fn back_button(enabled: bool, fades: &Fades, cx: &mut Context<Root>) -> impl Int
 
 const SEARCH_NARROW: f32 = 200.;
 const SEARCH_WIDE: f32 = 384.;
+const SEARCH_GAP: f32 = 12.;
 
-fn edge_probe(room: std::rc::Rc<std::cell::Cell<(f32, f32)>>, start: bool) -> impl IntoElement {
+fn edge_probe(
+    room: std::rc::Rc<std::cell::Cell<(f32, f32, f32)>>,
+    start: bool,
+) -> impl IntoElement {
     gpui::canvas(
         move |bounds, window, _| {
-            let (nav, account) = room.get();
+            let (nav, account, end) = room.get();
             let next = if start {
-                (f32::from(bounds.origin.x + bounds.size.width), account)
+                (f32::from(bounds.origin.x + bounds.size.width), account, end)
             } else {
-                (nav, f32::from(bounds.origin.x))
+                (
+                    nav,
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.x + bounds.size.width),
+                )
             };
-            if (next.0 - nav).abs() > 0.5 || (next.1 - account).abs() > 0.5 {
+            if (next.0 - nav).abs() > 0.5
+                || (next.1 - account).abs() > 0.5
+                || (next.2 - end).abs() > 0.5
+            {
                 room.set(next);
                 window.refresh();
             }
@@ -274,19 +277,35 @@ fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElem
     let open = input.focus_handle().is_focused(window) || !input.text().is_empty();
     let target = if open { 1. } else { 0. };
     fades.glide("search-open", target, Duration::from_millis(340), target);
-    let (nav, account) = root.bar_room.get();
-    let center = f32::from(window.viewport_size().width) / 2.;
-    let room = if account > nav && nav > 0. {
-        (2. * (center - nav).min(account - center) - 24.).max(SEARCH_NARROW)
+    let (nav, account, _) = root.bar_room.get();
+    let viewport = f32::from(window.viewport_size().width);
+    let center = viewport / 2.;
+    let measured = account > nav && nav > 0.;
+    let room = if measured {
+        2. * (center - nav).min(account - center) - 2. * SEARCH_GAP
     } else {
         SEARCH_WIDE
     };
-    let wide = SEARCH_WIDE.min(room);
+    let right = measured
+        && (root.settings.titlebar.search == crate::settings::SearchPlace::Right
+            || room < SEARCH_NARROW);
+    let wide = if right {
+        SEARCH_WIDE
+            .min(account - nav - 2. * SEARCH_GAP)
+            .max(SEARCH_NARROW)
+    } else {
+        SEARCH_WIDE.min(room).max(SEARCH_NARROW)
+    };
     let width = SEARCH_NARROW + (wide - SEARCH_NARROW) * fades.value_or("search-open", target);
+    let x = if right {
+        account - SEARCH_GAP - width
+    } else {
+        center - width / 2.
+    };
     let hovered = root.field_hovered.clone();
     let fade = fades.hover("search");
     let focus = root.search_input.read(cx).focus_handle().clone();
-    div()
+    let field = div()
         .id("search")
         .on_hover(move |inside: &bool, window: &mut Window, cx: &mut App| {
             hovered.set(*inside);
@@ -312,7 +331,15 @@ fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElem
         }))
         .child(glass(18., fades.value("search")))
         .child(icon("icons/search.svg", 16.).text_color(theme::fg_3()))
-        .child(root.search_input.clone())
+        .child(root.search_input.clone());
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(x))
+        .flex()
+        .items_center()
+        .child(field)
 }
 
 pub struct Account {

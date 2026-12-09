@@ -338,12 +338,15 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.copy_link(track_id, link.clone(), cx)
             }))
-            .child(svg().path("icons/link.svg").size(px(18.)).text_color(
+            .child(super::player::link_glyph(
+                key.into(),
+                18.,
                 if root.copied == Some(track_id) {
                     theme::fg()
                 } else {
                     theme::fg_2()
                 },
+                root.copied_stamp(track_id),
             ))
     });
     let bar = div()
@@ -1707,13 +1710,15 @@ fn pill(
     icon: &'static str,
     label: String,
     active: bool,
+    stamp: Option<usize>,
     root: &Root,
 ) -> gpui::Stateful<gpui::Div> {
     root.fades
         .pressable(div().id(id), id)
         .flex_none()
         .h(px(36.))
-        .px(px(14.))
+        .pl(px(10.))
+        .pr(px(14.))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -1729,11 +1734,15 @@ fn pill(
         ))
         .opacity(root.fades.dim(id))
         .on_hover(root.fades.hover(id))
-        .child(svg().path(icon).size(px(16.)).text_color(if active {
-            theme::fg()
+        .child(if stamp.is_some() {
+            super::player::link_glyph(id.into(), 16., theme::fg(), stamp)
         } else {
-            theme::fg_2()
-        }))
+            svg()
+                .path(icon)
+                .size(px(16.))
+                .text_color(if active { theme::fg() } else { theme::fg_2() })
+                .into_any_element()
+        })
         .child(label)
 }
 
@@ -1842,12 +1851,11 @@ pub fn set_row(
                 .flex_none()
                 .opacity(hover.max(if copied { 1. } else { 0. }))
                 .child(
-                    button(
+                    super::player::link_button(
                         format!("{prefix}-copy-{index}"),
-                        "icons/link.svg",
                         28.,
                         14.,
-                        copied.then(theme::fg),
+                        root.copied_stamp(id),
                         &root.fades,
                     )
                     .on_click(cx.listener(
@@ -2030,12 +2038,9 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             pill(
                 "playlist-copy",
                 "icons/link.svg",
-                if copied {
-                    crate::i18n::tr("Copied").into()
-                } else {
-                    crate::i18n::tr("Copy link").into()
-                },
+                crate::i18n::tr("Copy link").into(),
                 copied,
+                root.copied_stamp(0),
                 root,
             )
             .on_click(

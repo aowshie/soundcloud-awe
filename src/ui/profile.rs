@@ -15,6 +15,7 @@ use crate::theme;
 use crate::thumb;
 
 pub const BANNER_H: f32 = 232.;
+const PROFILE_COPY: u64 = u64::MAX;
 const BANNER_W: f32 = 1240.;
 const BANNER_CAP: usize = 6;
 const ART: f32 = 168.;
@@ -72,7 +73,6 @@ pub struct State {
     viewer: Option<(String, Option<Arc<RenderImage>>)>,
     upload: Option<Upload>,
     note: Option<&'static str>,
-    copied: bool,
     cropper: Option<Cropper>,
 }
 
@@ -213,20 +213,11 @@ impl Root {
         if !valid_permalink(&permalink) {
             return;
         }
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
-            "https://soundcloud.com/{permalink}"
-        )));
-        self.profile.copied = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(super::COPIED_TIME).await;
-            this.update(cx, |this, cx| {
-                this.profile.copied = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.copy_link(
+            PROFILE_COPY,
+            format!("https://soundcloud.com/{permalink}"),
+            cx,
+        );
     }
 
     fn open_editor(&mut self, profile: &Profile, window: &mut Window, cx: &mut Context<Self>) {
@@ -746,7 +737,7 @@ pub fn header(
 pub fn actions(profile: &Profile, root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let own = root.library.user_id == Some(profile.id);
     let permalink = profile.permalink.clone();
-    let copied = root.profile.copied;
+    let stamp = root.copied_stamp(PROFILE_COPY);
     let editable = profile.clone();
     div()
         .flex_none()
@@ -761,22 +752,20 @@ pub fn actions(profile: &Profile, root: &Root, cx: &mut Context<Root>) -> AnyEle
         }))
         .when(valid_permalink(&permalink), |el| {
             el.child(
-                action_pill(
-                    "profile-copy",
-                    "icons/copy.svg",
-                    if copied { "Link copied" } else { "Share" },
-                    root,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.copy_profile(permalink.clone(), cx)
-                })),
+                action_pill("profile-copy", "icons/link.svg", "Share", stamp, root).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.copy_profile(permalink.clone(), cx)
+                    }),
+                ),
             )
         })
         .when(own, |el| {
             el.child(
-                action_pill("profile-edit", "icons/edit.svg", "Edit", root).on_click(cx.listener(
-                    move |this, _: &ClickEvent, window, cx| this.open_editor(&editable, window, cx),
-                )),
+                action_pill("profile-edit", "icons/edit.svg", "Edit", None, root).on_click(
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.open_editor(&editable, window, cx)
+                    }),
+                ),
             )
         })
         .into_any_element()
@@ -786,6 +775,7 @@ fn action_pill(
     id: &'static str,
     icon: &'static str,
     label: &'static str,
+    stamp: Option<usize>,
     root: &Root,
 ) -> gpui::Stateful<gpui::Div> {
     let hover = root.fades.value(id);
@@ -793,7 +783,8 @@ fn action_pill(
         .pressable(div().id(id), id)
         .flex_none()
         .h(px(34.))
-        .px(px(14.))
+        .pl(px(10.))
+        .pr(px(14.))
         .flex()
         .items_center()
         .gap(px(7.))
@@ -805,11 +796,15 @@ fn action_pill(
         .bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
         .opacity(root.fades.dim(id))
         .on_hover(root.fades.hover(id))
-        .child(svg().path(icon).size(px(15.)).text_color(theme::mix(
-            theme::fg_2(),
-            theme::fg(),
-            hover,
-        )))
+        .child(if stamp.is_some() {
+            super::player::link_glyph(id.into(), 15., theme::fg(), stamp)
+        } else {
+            svg()
+                .path(icon)
+                .size(px(15.))
+                .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
+                .into_any_element()
+        })
         .child(crate::i18n::tr(label))
 }
 

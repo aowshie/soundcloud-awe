@@ -251,6 +251,20 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 )),
         )
         .child(info)
+        .children(item.track_id.zip(item.permalink.clone()).map(|(id, link)| {
+            link_button(
+                "player-copy",
+                CONTROL,
+                HEART,
+                root.copied_stamp(id),
+                &root.fades,
+            )
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.copy_link(id, link.clone(), cx)
+                }),
+            )
+        }))
         .child(
             control(
                 "like",
@@ -394,21 +408,109 @@ fn button_scaled(
     fades: &Fades,
 ) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
-    let hover = fades.value(&id);
-    let press_id = SharedString::from(format!("{id}-press"));
-    let press = fades.value(&press_id);
+    let (base, hover, press) = button_frame(id, frame, fades);
     let color =
         tint.unwrap_or_else(|| theme::mix(theme::icon(), theme::icon_hover(), hover.max(press)));
-    let down = fades.press(press_id.clone(), true);
-    let up = fades.press(press_id.clone(), false);
-    let up_out = fades.press(press_id, false);
     let scale = (1. - PRESS_SHRINK * press) * extra;
     let nudge = if path == "icons/play.svg" {
         (size / 12.).round()
     } else {
         0.
     };
-    div()
+    base.child(if path == SPINNER {
+        svg()
+            .path(path)
+            .size(px(size * 0.72))
+            .text_color(color)
+            .with_animation(
+                "spinner",
+                gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |svg, delta| {
+                    svg.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                        delta * std::f32::consts::TAU,
+                    )))
+                },
+            )
+            .into_any_element()
+    } else {
+        svg()
+            .path(path)
+            .size(px(size))
+            .ml(px(nudge))
+            .text_color(color)
+            .with_transformation(gpui::Transformation::scale(gpui::size(scale, scale)))
+            .into_any_element()
+    })
+}
+
+pub fn link_button(
+    id: impl Into<SharedString>,
+    frame: f32,
+    size: f32,
+    stamp: Option<usize>,
+    fades: &Fades,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    if stamp.is_none() {
+        return button(id, "icons/link.svg", frame, size, None, fades);
+    }
+    let (base, _, _) = button_frame(id.clone(), frame, fades);
+    base.child(link_glyph(id, size, theme::fg(), stamp))
+}
+
+pub fn link_glyph(
+    id: SharedString,
+    size: f32,
+    color: gpui::Rgba,
+    stamp: Option<usize>,
+) -> gpui::AnyElement {
+    let side = size * crate::lottie::SPAN;
+    let frames = match stamp {
+        Some(_) => crate::lottie::link_copied(side),
+        None => Default::default(),
+    };
+    match stamp {
+        Some(stamp) if !frames.is_empty() => div()
+            .flex_none()
+            .size(px(size))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                gpui::img(frames[0].clone())
+                    .flex_none()
+                    .size(px(side))
+                    .with_animation(
+                        SharedString::from(format!("{id}-copied-{stamp}")),
+                        gpui::Animation::new(crate::lottie::DURATION),
+                        move |_, delta| {
+                            let last = frames.len() - 1;
+                            let index = ((delta * last as f32).round() as usize).min(last);
+                            gpui::img(frames[index].clone()).flex_none().size(px(side))
+                        },
+                    ),
+            )
+            .into_any_element(),
+        _ => svg()
+            .path("icons/link.svg")
+            .size(px(size))
+            .text_color(color)
+            .into_any_element(),
+    }
+}
+
+fn button_frame(
+    id: SharedString,
+    frame: f32,
+    fades: &Fades,
+) -> (gpui::Stateful<gpui::Div>, f32, f32) {
+    let hover = fades.value(&id);
+    let press_id = SharedString::from(format!("{id}-press"));
+    let press = fades.value(&press_id);
+    let down = fades.press(press_id.clone(), true);
+    let up = fades.press(press_id.clone(), false);
+    let up_out = fades.press(press_id, false);
+    let element = div()
         .id(id.clone())
         .flex_none()
         .size(px(frame))
@@ -425,31 +527,8 @@ fn button_scaled(
         })
         .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
             up_out(&event.button, window, cx)
-        })
-        .child(if path == SPINNER {
-            svg()
-                .path(path)
-                .size(px(size * 0.72))
-                .text_color(color)
-                .with_animation(
-                    "spinner",
-                    gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                    |svg, delta| {
-                        svg.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            delta * std::f32::consts::TAU,
-                        )))
-                    },
-                )
-                .into_any_element()
-        } else {
-            svg()
-                .path(path)
-                .size(px(size))
-                .ml(px(nudge))
-                .text_color(color)
-                .with_transformation(gpui::Transformation::scale(gpui::size(scale, scale)))
-                .into_any_element()
-        })
+        });
+    (element, hover, press)
 }
 
 impl Root {

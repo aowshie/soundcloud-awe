@@ -17,6 +17,12 @@ pub fn tr(text: &'static str) -> &'static str {
         "Liked stations" => "Станции в лайках",
         "Hear the tracks you've liked:" => "Треки, которые вам понравились:",
         "Hear the tracks you've played:" => "Треки, которые вы слушали:",
+        "Hear your own playlists and the playlists you've liked:" => {
+            "Ваши плейлисты и те, что вам понравились:"
+        }
+        "Hear the albums you've liked:" => "Альбомы, которые вам понравились:",
+        "Hear the stations you've liked:" => "Станции, которые вам понравились:",
+        "Hear what the people you follow have posted:" => "Люди, на которых вы подписаны:",
         "Recently played:" => "Недавно прослушано:",
         "Filter" => "Фильтр",
         "Grid" => "Плиткой",

@@ -25,14 +25,10 @@ pub fn sticky(
     let content = f32::from(scroll.max_offset().y).max(0.) + view;
     let measured = root.sticky.borrow().get(id).copied();
     let shift = measured.map_or(0., |(top, height)| {
-        let wanted = if height + STICK_TOP + STICK_BOTTOM <= view {
-            scrolled + STICK_TOP - top
-        } else {
-            scrolled + view - STICK_BOTTOM - (top + height)
-        };
         let limit = (content - STICK_BOTTOM - top - height).max(0.);
-        wanted.clamp(0., limit)
+        (scrolled + STICK_TOP - top).clamp(0., limit)
     });
+    let handle = scroll.clone();
     let store = root.sticky.clone();
     let entity = cx.entity_id();
     div()
@@ -41,7 +37,7 @@ pub fn sticky(
             let Some(bounds) = children.first() else {
                 return;
             };
-            let top = f32::from(bounds.origin.y) + scrolled - shift;
+            let top = f32::from(bounds.origin.y) - f32::from(handle.offset().y) - shift;
             let height = f32::from(bounds.size.height);
             let mut map = store.borrow_mut();
             let same = map
@@ -230,6 +226,24 @@ pub fn track_row(
         .on_hover(root.fades.hover(key))
         .child(art)
         .child(text)
+        .children(track_id.zip(item.permalink.clone()).map(|(id, link)| {
+            let copied = root.copied == Some(id);
+            div()
+                .flex_none()
+                .opacity(hover.max(if copied { 1. } else { 0. }))
+                .child(
+                    super::player::link_button(
+                        format!("{prefix}-copy-{index}"),
+                        32.,
+                        16.,
+                        root.copied_stamp(id),
+                        &root.fades,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.copy_link(id, link.clone(), cx),
+                    )),
+                )
+        }))
         .children(track_id.map(|id| {
             div()
                 .flex_none()

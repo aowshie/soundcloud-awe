@@ -28,7 +28,6 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let tracks = &root.library.feed;
     let signed = root.library.user_id.is_some();
     let open = side_open(root);
-    let toggle = signed.then(|| side_toggle(open, root, cx));
     let column = div()
         .flex_1()
         .min_w_0()
@@ -53,8 +52,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                                 "Hear the latest posts from the people you\u{2019}re following:",
                             ),
                         ))),
-                )
-                .children(toggle),
+                ),
         )
         .when(tracks.is_empty(), |el| {
             el.child(
@@ -86,6 +84,15 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .flex()
             .items_start()
             .child(column)
+            .when(signed, |el| {
+                el.child(div().flex_none().pl(px(8.)).child(super::side::sticky(
+                    "feed-side-toggle",
+                    &root.feed_scroll.handle,
+                    side_toggle(open, root, cx),
+                    root,
+                    cx,
+                )))
+            })
             .when(signed && open > 0.01, |el| {
                 el.child(
                     div().flex_none().w(px(width * open)).child(
@@ -712,12 +719,11 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
         .is_some_and(|id| root.library.liked.contains(&id));
     let copied = track.track_id.is_some() && root.copied == track.track_id;
     let copy = track.permalink.clone().map(|link| {
-        button(
+        super::player::link_button(
             format!("copy-{}", track.id),
-            "icons/link.svg",
             ACTIONS,
             16.,
-            copied.then(theme::fg),
+            copied.then_some(root.copy_stamp),
             &root.fades,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

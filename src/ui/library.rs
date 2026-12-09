@@ -58,42 +58,41 @@ pub fn render(tab: Lib, root: &Root, cx: &mut Context<Root>) -> impl IntoElement
                 this.library_query.clear();
                 this.show(Page::Library(tab), cx)
             },
-        ))
-        .when(!matches!(tab, Lib::Overview | Lib::Likes), |el| {
-            el.child(
-                super::field::field(
-                    "library-filter",
-                    &root.library_filter,
-                    Some("icons/search.svg"),
-                    root,
-                    cx,
-                )
-                .flex_none()
-                .w(px(FIELD_WIDTH))
-                .h(px(36.))
-                .rounded_full(),
-            )
-        });
+        ));
     let shape = grid(root);
     let content = match tab {
         Lib::Overview => overview(&shape, root, cx),
         Lib::Likes => likes(&shape, root, cx),
         Lib::Playlists => playlists(&shape, root, cx),
-        Lib::Albums => items_tab(
-            "lib-albums",
-            &root.library_view.collection.albums,
-            &shape,
-            root,
-            cx,
+        Lib::Albums => titled(
+            heading("Hear the albums you've liked:", Vec::new(), root, cx),
+            items_tab(
+                "lib-albums",
+                &root.library_view.collection.albums,
+                &shape,
+                root,
+                cx,
+            ),
         ),
-        Lib::Stations => items_tab(
-            "lib-stations",
-            &root.library_view.collection.stations,
-            &shape,
-            root,
-            cx,
+        Lib::Stations => titled(
+            heading("Hear the stations you've liked:", Vec::new(), root, cx),
+            items_tab(
+                "lib-stations",
+                &root.library_view.collection.stations,
+                &shape,
+                root,
+                cx,
+            ),
         ),
-        Lib::Following => people_tab(&shape, root, cx),
+        Lib::Following => titled(
+            heading(
+                "Hear what the people you follow have posted:",
+                Vec::new(),
+                root,
+                cx,
+            ),
+            people_tab(&shape, root, cx),
+        ),
         Lib::History => history(&shape, root, cx),
     };
     pages::page("library-page", root).child(bar).child(
@@ -606,22 +605,72 @@ fn playlists(shape: &Grid, root: &Root, cx: &mut Context<Root>) -> AnyElement {
         (Owned::Created, "Created"),
         (Owned::Liked, "Liked"),
     ];
+    let kinds = segments(
+        "lib-playlist-kind",
+        &options,
+        kind,
+        root,
+        cx,
+        |this, kind, cx| {
+            this.playlist_kind = kind;
+            cx.notify()
+        },
+    );
+    titled(
+        heading(
+            "Hear your own playlists and the playlists you've liked:",
+            vec![kinds],
+            root,
+            cx,
+        ),
+        items_tab("lib-playlists", &items, shape, root, cx),
+    )
+}
+
+fn titled(header: AnyElement, body: AnyElement) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap(px(24.))
-        .child(segments(
-            "lib-playlist-kind",
-            &options,
-            kind,
-            root,
-            cx,
-            |this, kind, cx| {
-                this.playlist_kind = kind;
-                cx.notify()
-            },
-        ))
-        .child(items_tab("lib-playlists", &items, shape, root, cx))
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
+fn heading(
+    title: &'static str,
+    extras: Vec<AnyElement>,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(20.))
+                .line_height(px(28.))
+                .font_weight(FontWeight::BOLD)
+                .truncate()
+                .child(crate::i18n::tr(title)),
+        )
+        .children(extras)
+        .child(
+            super::field::field(
+                "library-filter",
+                &root.library_filter,
+                Some("icons/search.svg"),
+                root,
+                cx,
+            )
+            .flex_none()
+            .w(px(FIELD_WIDTH))
+            .h(px(36.))
+            .rounded_full(),
+        )
         .into_any_element()
 }
 
@@ -861,12 +910,9 @@ fn history(shape: &Grid, root: &Root, cx: &mut Context<Root>) -> AnyElement {
             |index| feed::card(List::History, index, items[index], root, cx),
         )
     };
-    body.child(section(
-        "Hear the tracks you've played:",
-        None,
+    body.child(titled(
+        heading("Hear the tracks you've played:", Vec::new(), root, cx),
         tracks,
-        root,
-        cx,
     ))
     .into_any_element()
 }

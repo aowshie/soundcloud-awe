@@ -6,6 +6,7 @@ mod audio;
 mod discord;
 mod http;
 mod i18n;
+mod lottie;
 mod native;
 mod settings;
 mod taskbar;

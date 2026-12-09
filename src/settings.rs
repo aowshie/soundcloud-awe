@@ -85,6 +85,14 @@ pub enum Side {
     Right,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchPlace {
+    #[default]
+    Center,
+    Right,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Titlebar {
@@ -94,6 +102,7 @@ pub struct Titlebar {
     pub show_feed: bool,
     pub show_likes: bool,
     pub show_library: bool,
+    pub search: SearchPlace,
 }
 
 impl Default for Titlebar {
@@ -105,6 +114,7 @@ impl Default for Titlebar {
             show_feed: true,
             show_likes: true,
             show_library: true,
+            search: SearchPlace::default(),
         }
     }
 }

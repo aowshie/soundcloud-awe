@@ -330,6 +330,7 @@ pub struct Root {
     waves: HashMap<String, Arc<Vec<f32>>>,
     comment: Comment,
     copied: Option<u64>,
+    copy_stamp: usize,
     liked_sets: HashSet<String>,
     start_ratio: Option<f32>,
     play_source: Option<List>,
@@ -389,7 +390,7 @@ pub struct Root {
     filter_menu: bool,
     profile_menu: bool,
     bell_hovered: Rc<Cell<bool>>,
-    bar_room: Rc<Cell<(f32, f32)>>,
+    bar_room: Rc<Cell<(f32, f32, f32)>>,
     title_copied: bool,
     track_view: Option<TrackView>,
     playlist_view: Option<PlaylistView>,
@@ -479,6 +480,8 @@ const QUEUE_AHEAD: usize = 3;
 
 impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::lottie::set_scale(window.scale_factor());
+        crate::lottie::warm(&[14., 15., 16., 18.]);
         let zoom = crate::settings::load()
             .zoom
             .unwrap_or(1.)
@@ -517,6 +520,7 @@ impl Root {
                 reply: None,
             },
             copied: None,
+            copy_stamp: 0,
             liked_sets: HashSet::new(),
             start_ratio: None,
             play_source: None,
@@ -579,7 +583,7 @@ impl Root {
             filter_menu: false,
             profile_menu: false,
             bell_hovered: Rc::new(Cell::new(false)),
-            bar_room: Rc::new(Cell::new((0., 0.))),
+            bar_room: Rc::new(Cell::new((0., 0., 0.))),
             title_copied: false,
             track_view: None,
             playlist_view: None,
@@ -594,10 +598,10 @@ impl Root {
             }),
             likes_view: None,
             likes_filter: cx
-                .new(|cx| input::TextInput::new(crate::i18n::tr("Find in likes"), SEARCH_MAX, cx)),
+                .new(|cx| input::TextInput::new(crate::i18n::tr("Filter"), SEARCH_MAX, cx)),
             likes_query: String::new(),
             library_filter: cx
-                .new(|cx| input::TextInput::new(crate::i18n::tr("Search"), SEARCH_MAX, cx)),
+                .new(|cx| input::TextInput::new(crate::i18n::tr("Filter"), SEARCH_MAX, cx)),
             library_query: String::new(),
             playlist_kind: Owned::All,
             placeholders: None,
@@ -3229,6 +3233,10 @@ impl Root {
         .detach();
     }
 
+    fn copied_stamp(&self, id: u64) -> Option<usize> {
+        (self.copied == Some(id)).then_some(self.copy_stamp)
+    }
+
     fn wave(&self, url: Option<&String>) -> Option<Arc<Vec<f32>>> {
         url.and_then(|url| self.waves.get(url)).cloned()
     }
@@ -3236,6 +3244,7 @@ impl Root {
     fn copy_link(&mut self, track: u64, link: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
         self.copied = Some(track);
+        self.copy_stamp = self.copy_stamp.wrapping_add(1);
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_TIME).await;
@@ -3435,10 +3444,10 @@ impl Root {
             input.set_placeholder(crate::i18n::tr("Write a comment"))
         });
         self.likes_filter.update(cx, |input, _| {
-            input.set_placeholder(crate::i18n::tr("Find in likes"))
+            input.set_placeholder(crate::i18n::tr("Filter"))
         });
         self.library_filter.update(cx, |input, _| {
-            input.set_placeholder(crate::i18n::tr("Search"))
+            input.set_placeholder(crate::i18n::tr("Filter"))
         });
     }
 
@@ -3806,6 +3815,7 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.scale = window.scale_factor();
+        crate::lottie::set_scale(self.scale);
         self.frame += 1;
         self.active = window.is_window_active();
         theme::set_glass(self.settings.general.blur && self.active);

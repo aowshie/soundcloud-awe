@@ -57,6 +57,7 @@ fn corner_button(
     key: SharedString,
     icon: &'static str,
     tint: Option<Rgba>,
+    stamp: Option<usize>,
     root: &Root,
 ) -> Stateful<Div> {
     let hover = root.fades.value(&key);
@@ -70,13 +71,16 @@ fn corner_button(
         .cursor_pointer()
         .bg(theme::mix(theme::shade(0.72), theme::shade(0.92), hover))
         .opacity(root.fades.dim(&key))
-        .on_hover(root.fades.hover(key))
-        .child(
+        .on_hover(root.fades.hover(key.clone()))
+        .child(if stamp.is_some() {
+            super::player::link_glyph(key, 15., theme::fg(), stamp)
+        } else {
             svg()
                 .path(icon)
                 .size(px(15.))
-                .text_color(tint.unwrap_or_else(|| theme::mix(theme::fg_2(), theme::fg(), hover))),
-        )
+                .text_color(tint.unwrap_or_else(|| theme::mix(theme::fg_2(), theme::fg(), hover)))
+                .into_any_element()
+        })
 }
 
 pub fn quick_actions(
@@ -113,6 +117,7 @@ pub fn quick_actions(
                             "icons/heart.svg"
                         },
                         liked.then(theme::fg),
+                        None,
                         root,
                     )
                     .on_click(cx.listener(
@@ -128,6 +133,7 @@ pub fn quick_actions(
                     SharedString::from(format!("{prefix}-copy")),
                     "icons/link.svg",
                     copied.then(theme::fg),
+                    copied.then_some(root.copy_stamp),
                     root,
                 )
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {

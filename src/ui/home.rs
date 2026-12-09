@@ -56,7 +56,13 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                             div()
                                 .flex_none()
                                 .pr(px(EDGE * (1. - open)))
-                                .child(super::feed::side_toggle(open, root, cx)),
+                                .child(side::sticky(
+                                    "home-side-toggle",
+                                    &root.home_scroll.handle,
+                                    super::feed::side_toggle(open, root, cx),
+                                    root,
+                                    cx,
+                                )),
                         )
                     })
                     .when(signed && open > 0.01, |el| {
