@@ -1,11 +1,39 @@
 use std::sync::Arc;
 
-use gpui::{Div, RenderImage, Rgba, SharedString, Stateful, Svg, div, prelude::*, px, svg};
+use gpui::{AnimationExt, Div, RenderImage, Rgba, SharedString, Stateful, div, prelude::*, px, svg};
 
 use super::{Root, artwork};
 use crate::theme;
 
-pub fn glyph(playing: bool, size: f32, color: Rgba, press: f32) -> Svg {
+pub fn glyph(playing: bool, loading: bool, size: f32, color: Rgba, press: f32) -> gpui::AnyElement {
+    div()
+        .flex_none()
+        .size(px(size * 1.1))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(glyph_icon(playing, loading, size, color, press))
+        .into_any_element()
+}
+
+fn glyph_icon(playing: bool, loading: bool, size: f32, color: Rgba, press: f32) -> gpui::AnyElement {
+    if loading {
+        return svg()
+            .path("icons/spinner.svg")
+            .flex_none()
+            .size(px(size * 1.1))
+            .text_color(color)
+            .with_animation(
+                "glyph-spinner",
+                gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |svg, delta| {
+                    svg.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                        delta * std::f32::consts::TAU,
+                    )))
+                },
+            )
+            .into_any_element();
+    }
     let scale = 1. - 0.14 * press;
     svg()
         .path(if playing {
@@ -15,9 +43,11 @@ pub fn glyph(playing: bool, size: f32, color: Rgba, press: f32) -> Svg {
         })
         .flex_none()
         .size(px(size))
-        .ml(px(if playing { 0. } else { size * 0.11 }))
+        .relative()
+        .left(px(if playing { 0. } else { (size * 0.08).round() }))
         .text_color(color)
         .with_transformation(gpui::Transformation::scale(gpui::size(scale, scale)))
+        .into_any_element()
 }
 
 pub struct Art {
@@ -27,6 +57,7 @@ pub struct Art {
     pub hover: f32,
     pub current: bool,
     pub playing: bool,
+    pub loading: bool,
 }
 
 pub fn art(key: &str, spec: Art, root: &Root) -> Stateful<Div> {
@@ -49,7 +80,7 @@ pub fn art(key: &str, spec: Art, root: &Root) -> Stateful<Div> {
                 .justify_center()
                 .bg(theme::shade(0.45))
                 .opacity(spec.hover.max(if spec.current { 1. } else { 0. }))
-                .child(glyph(spec.playing, icon, theme::fg(), press)),
+                .child(glyph(spec.playing, spec.loading, icon, theme::fg(), press)),
         )
 }
 
@@ -77,6 +108,7 @@ fn corner_button(
         } else {
             svg()
                 .path(icon)
+                .flex_none()
                 .size(px(15.))
                 .text_color(tint.unwrap_or_else(|| theme::mix(theme::fg_2(), theme::fg(), hover)))
                 .into_any_element()
@@ -141,6 +173,22 @@ pub fn quick_actions(
                     this.copy_link(key, link.clone(), cx)
                 }))
             }))
+            .child({
+                let chosen = item.clone();
+                corner_button(
+                    SharedString::from(format!("{prefix}-more")),
+                    "icons/more.svg",
+                    None,
+                    None,
+                    root,
+                )
+                .on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_menu(chosen.clone(), event.position(), cx)
+                    },
+                ))
+            })
             .into_any_element(),
     )
 }

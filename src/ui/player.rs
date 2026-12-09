@@ -161,6 +161,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                             theme::icon_hover(),
                             hover.max(press),
                         ),
+                        vertical: false,
                     },
                     root.progress_bounds.clone(),
                 ))
@@ -251,6 +252,14 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 )),
         )
         .child(info)
+        .child(super::menu::more_button(
+            "player-more",
+            CONTROL,
+            HEART,
+            item,
+            root,
+            cx,
+        ))
         .children(item.track_id.zip(item.permalink.clone()).map(|(id, link)| {
             link_button(
                 "player-copy",
@@ -279,6 +288,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             )
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_like(window, cx))),
         );
+    let track = super::menu::context(track.id("player-track"), item, cx);
 
     let pill = div()
         .id("player")

@@ -3,7 +3,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, canvas, div, prelude::*, px,
+    Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Point, canvas, div,
+    prelude::*, px,
 };
 
 use super::Root;
@@ -48,6 +49,7 @@ const NOTCH: f32 = 2.;
 const TIP: &str = "volume-tip";
 const TIP_WIDTH: f32 = 160.;
 const BROKEN: &str = "volume-broken";
+const POPUP: f32 = 40.;
 
 pub struct Volume {
     level: f32,
@@ -57,6 +59,7 @@ pub struct Volume {
     latched: bool,
     anchor: Option<(f32, f32)>,
     hovered: Rc<Cell<bool>>,
+    popup: Rc<Cell<bool>>,
     shift: Rc<Cell<f32>>,
     clock: Instant,
     cursor: f32,
@@ -76,6 +79,7 @@ impl Volume {
             latched: false,
             anchor: None,
             hovered: Rc::new(Cell::new(false)),
+            popup: Rc::new(Cell::new(false)),
             shift: Rc::new(Cell::new(0.)),
             clock: Instant::now(),
             cursor: 0.,
@@ -161,20 +165,35 @@ impl Root {
         }
     }
 
+    fn volume_axis(&self, position: Point<Pixels>) -> f32 {
+        if self.settings.volume_vertical {
+            -f32::from(position.y)
+        } else {
+            f32::from(position.x)
+        }
+    }
+
     fn volume_span(&self) -> Option<(f32, f32, f32)> {
         let bounds = self.volume.bounds.get();
-        let width = f32::from(bounds.size.width);
+        let (start, width) = if self.settings.volume_vertical {
+            (
+                -f32::from(bounds.origin.y + bounds.size.height),
+                f32::from(bounds.size.height),
+            )
+        } else {
+            (f32::from(bounds.origin.x), f32::from(bounds.size.width))
+        };
         (width > 0.).then(|| {
-            let left = f32::from(bounds.origin.x) - self.volume.shift.get();
+            let left = start - self.volume.shift.get();
             (left, width, span(self.fades.value(BOOST)))
         })
     }
 
-    fn volume_at(&mut self, x: Pixels, cx: &mut Context<Self>) {
+    fn volume_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some((left, width, span)) = self.volume_span() else {
             return;
         };
-        let x = f32::from(x);
+        let x = self.volume_axis(position);
         self.volume.cursor = x;
         if self.volume.latched {
             self.fades.glide(PULL, 0., SETTLE, 0.);
@@ -217,11 +236,11 @@ impl Root {
         self.set_volume(level, cx);
     }
 
-    fn press_volume(&mut self, x: Pixels, cx: &mut Context<Self>) {
+    fn press_volume(&mut self, x: Point<Pixels>, cx: &mut Context<Self>) {
         self.fades.swell(PRESS, 1., 0.);
         self.volume.anchor = None;
         if let Some((left, width, span)) = self.volume_span() {
-            let at = f32::from(x);
+            let at = self.volume_axis(x);
             if (at - left) / width * span > self.volume.level.max(1.) {
                 self.volume.anchor = Some((at, self.volume.level));
             }
@@ -244,7 +263,7 @@ impl Root {
     }
 }
 
-pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+pub fn render(root: &Root, cx: &mut Context<Root>) -> gpui::AnyElement {
     let volume = &root.volume;
     let hover = root.fades.value(HOVER);
     let press = root.fades.value(PRESS);
@@ -255,7 +274,8 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .value_or(LEVEL, volume.level)
         .clamp(0., MAX_LEVEL);
     let dragging = volume.dragging;
-    let open = volume.hovered.get() || dragging;
+    let vertical = root.settings.volume_vertical;
+    let open = volume.hovered.get() || (vertical && volume.popup.get()) || dragging;
     root.fades
         .tween(REVEAL, if open { 1. } else { 0. }, REVEAL_TIME, 0.);
     let reveal = root.fades.value(REVEAL);
@@ -301,7 +321,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 slider::follow(
                     window,
                     entity.clone(),
-                    |this, position, cx| this.volume_at(position.x, cx),
+                    |this, position, cx| this.volume_at(position, cx),
                     |this, cx| this.release_volume(cx),
                 );
             }
@@ -316,16 +336,24 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .id("volume-slider")
         .relative()
         .flex_none()
-        .left(px(shift))
-        .top(px(jitter_y))
-        .w(px(width))
-        .h(px(HIT))
+        .when(vertical, |el| {
+            el.top(px(-shift))
+                .left(px(jitter_y))
+                .w(px(HIT))
+                .h(px(width))
+        })
+        .when(!vertical, |el| {
+            el.left(px(shift))
+                .top(px(jitter_y))
+                .w(px(width))
+                .h(px(HIT))
+        })
         .cursor_pointer()
         .on_hover(root.fades.hover_with(HOVER, GROW))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                this.press_volume(event.position.x, cx)
+                this.press_volume(event.position, cx)
             }),
         )
         .child(slider::track(
@@ -335,6 +363,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 offset: 0.,
                 base: theme::track(),
                 fill,
+                vertical,
             },
             volume.bounds.clone(),
         ))
@@ -343,15 +372,25 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .into_iter()
                 .filter(|(_, alpha)| *alpha > 0.01)
                 .map(|(mark, alpha)| {
-                    div()
+                    let notch_el = div()
                         .absolute()
-                        .left(gpui::relative(mark / span))
-                        .ml(px(-NOTCH / 2.))
-                        .top(px((HIT - notch) / 2.))
-                        .w(px(NOTCH))
-                        .h(px(notch))
                         .rounded(px(NOTCH / 2.))
-                        .bg(theme::fade(theme::player(), alpha))
+                        .bg(theme::fade(theme::player(), alpha));
+                    if vertical {
+                        notch_el
+                            .bottom(gpui::relative(mark / span))
+                            .mb(px(-NOTCH / 2.))
+                            .left(px((HIT - notch) / 2.))
+                            .h(px(NOTCH))
+                            .w(px(notch))
+                    } else {
+                        notch_el
+                            .left(gpui::relative(mark / span))
+                            .ml(px(-NOTCH / 2.))
+                            .top(px((HIT - notch) / 2.))
+                            .w(px(NOTCH))
+                            .h(px(notch))
+                    }
                 }),
         )
         .child(driver);
@@ -363,7 +402,38 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         0.,
     );
     let tip = root.fades.value(TIP);
-    let slider = if tip > 0.01 {
+    let slider = if tip > 0.01 && vertical {
+        let bounds = volume.bounds.get();
+        let from_bottom = volume.cursor + f32::from(bounds.origin.y + bounds.size.height);
+        let percent = (volume.level * 100.).round() as u32;
+        let label = if volume.level > 1. && root.audio.web() {
+            format!(
+                "{percent}% · {}",
+                crate::i18n::tr("max 100% for this track")
+            )
+        } else if stage == BASS {
+            format!("{percent}% · {}", crate::i18n::tr("bass boost"))
+        } else {
+            format!("{percent}%")
+        };
+        slider.child(gpui::deferred(
+            div()
+                .absolute()
+                .left(gpui::relative(1.))
+                .ml(px(14. + 4. * tip))
+                .bottom(px(from_bottom.clamp(0., width) - 7.))
+                .w(px(TIP_WIDTH))
+                .opacity(tip)
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .text_color(if volume.level > 1. {
+                    warm(theme::fg_2(), volume.level)
+                } else {
+                    theme::fg_2()
+                })
+                .child(label),
+        ))
+    } else if tip > 0.01 {
         let origin = f32::from(volume.bounds.get().origin.x);
         let percent = (volume.level * 100.).round() as u32;
         let capped = volume.level > 1. && root.audio.web();
@@ -403,6 +473,50 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         slider
     };
     let hovered = volume.hovered.clone();
+    if vertical {
+        let popup = volume.popup.clone();
+        return div()
+            .id("volume-group")
+            .relative()
+            .flex()
+            .items_center()
+            .on_hover(move |inside, window, _| {
+                hovered.set(*inside);
+                window.refresh();
+            })
+            .child(speaker(root, shown.min(1.), muted, cx))
+            .when(reveal > 0.01, |el| {
+                el.child(
+                    gpui::deferred(
+                        div()
+                            .id("volume-popup")
+                            .absolute()
+                            .bottom(gpui::relative(1.))
+                            .left(px((CONTROL - POPUP) / 2.))
+                            .pb(px(4. + 6. * reveal))
+                            .opacity(reveal)
+                            .occlude()
+                            .on_hover(move |inside, window, _| {
+                                popup.set(*inside);
+                                window.refresh();
+                            })
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(POPUP))
+                                    .py(px(16.))
+                                    .flex()
+                                    .justify_center()
+                                    .rounded(px(POPUP / 2.))
+                                    .child(super::popover(POPUP / 2., 1.))
+                                    .child(slider),
+                            ),
+                    )
+                    .with_priority(1),
+                )
+            })
+            .into_any_element();
+    }
     div()
         .id("volume-group")
         .flex()
@@ -422,6 +536,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .when(reveal < 0.999, |el| el.overflow_hidden())
                 .child(slider),
         )
+        .into_any_element()
 }
 
 fn speaker(root: &Root, shown: f32, muted: f32, cx: &mut Context<Root>) -> impl IntoElement {

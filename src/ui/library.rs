@@ -361,9 +361,7 @@ fn tile(
     let key = SharedString::from(format!("{prefix}-tile-{index}"));
     let hover = root.fades.value(&key);
     let shown = hover.max(if current { 1. } else { 0. });
-    let art = root
-        .fades
-        .pressable(div().id(key.clone()), &key)
+    let art = super::menu::context(root.fades.pressable(div().id(key.clone()), &key), item, cx)
         .relative()
         .size(px(size))
         .rounded(px(12.))
@@ -409,6 +407,7 @@ fn tile(
                             }))
                             .child(super::cover::glyph(
                                 playing,
+                                current && root.buffering(),
                                 18.,
                                 theme::bg(),
                                 root.fades.pressed(&key).max(root.fades.pressed(&button)),

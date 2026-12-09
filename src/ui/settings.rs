@@ -664,6 +664,13 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 |s, v| s.dock = v,
             ),
         ),
+        row(
+            "icons/speaker_body.svg",
+            tr("Vertical volume", "Вертикальная громкость"),
+            toggle("set-volume-vertical", s.volume_vertical, root, cx, |s, v| {
+                s.volume_vertical = v
+            }),
+        ),
     ];
     if s.content == Content::Limited {
         appearance_rows.insert(

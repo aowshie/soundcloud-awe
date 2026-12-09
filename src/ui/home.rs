@@ -208,8 +208,7 @@ fn new_track(index: usize, item: &Item, root: &Root, cx: &mut Context<Root>) -> 
     let key = SharedString::from(format!("new-track-{index}"));
     let current = item.track_id.is_some() && root.current_track() == item.track_id;
     let hover = root.fades.value(&key);
-    root.fades
-        .pressable(div().id(key.clone()), &key)
+    super::menu::context(root.fades.pressable(div().id(key.clone()), &key), item, cx)
         .flex_none()
         .w(px(NEW_SIZE))
         .flex()
@@ -449,9 +448,7 @@ fn card(
     let key = SharedString::from(format!("card-{shelf}-{index}"));
     let hover = root.fades.value(&key);
     let shown = hover.max(if current { 1. } else { 0. });
-    let art = root
-        .fades
-        .pressable(div().id(key.clone()), &key)
+    let art = super::menu::context(root.fades.pressable(div().id(key.clone()), &key), item, cx)
         .relative()
         .size(px(CARD))
         .rounded(px(12.))
@@ -496,6 +493,7 @@ fn card(
                             .bg(theme::fg())
                             .child(super::cover::glyph(
                                 playing,
+                                current && root.buffering(),
                                 18.,
                                 theme::bg(),
                                 root.fades.pressed(&key),

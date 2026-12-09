@@ -75,6 +75,37 @@ pub struct Item {
 }
 
 #[derive(Clone)]
+pub struct Conversation {
+    pub other: u64,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub last: String,
+    pub sent_at: String,
+    pub mine: bool,
+    pub read: bool,
+}
+
+#[derive(Clone)]
+pub struct Message {
+    pub mine: bool,
+    pub content: String,
+    pub sent_at: String,
+}
+
+#[derive(Clone)]
+pub struct OwnPlaylist {
+    pub id: u64,
+    pub title: String,
+    pub count: u64,
+    pub tracks: Vec<u64>,
+}
+
+pub fn playlist_number(urn: &str) -> Option<u64> {
+    urn.strip_prefix("soundcloud:playlists:")
+        .and_then(|id| id.parse::<u64>().ok())
+}
+
+#[derive(Clone)]
 pub struct TrackDetail {
     pub item: Item,
     pub description: String,
@@ -320,6 +351,12 @@ struct RawItem {
     created_at: Option<String>,
     reposts_count: Option<u64>,
     genre: Option<String>,
+    publisher_metadata: Option<RawPublisher>,
+}
+
+#[derive(Deserialize)]
+struct RawPublisher {
+    artist: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1164,6 +1201,259 @@ impl Session {
         Err(ApiError::Format)
     }
 
+    pub fn reposted(&self) -> Option<(HashSet<u64>, HashSet<u64>)> {
+        let ids = |path: &str| -> Option<HashSet<u64>> {
+            let value: serde_json::Value = self.get(path).ok()?;
+            Some(
+                value["collection"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(serde_json::Value::as_u64)
+                    .collect(),
+            )
+        };
+        Some((
+            ids("/me/track_reposts/ids?limit=5000")?,
+            ids("/me/playlist_reposts/ids?limit=5000").unwrap_or_default(),
+        ))
+    }
+
+    pub fn repost_action(&self, item: &Item, on: bool) -> Result<Action, ApiError> {
+        let method = if on { "PUT" } else { "DELETE" };
+        if let Some(track) = item.track_id {
+            return self.action(method, &format!("/me/track_reposts/{track}"), None);
+        }
+        let playlist = playlist_number(&item.id).ok_or(ApiError::Format)?;
+        self.action(method, &format!("/me/playlist_reposts/{playlist}"), None)
+    }
+
+    pub fn own_playlists(&self, me: u64) -> Vec<OwnPlaylist> {
+        let Ok(value) = self.get::<serde_json::Value>(&format!(
+            "/users/{me}/playlists_without_albums?limit=100"
+        )) else {
+            return Vec::new();
+        };
+        value["collection"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .take(200)
+                    .filter_map(|entry| {
+                        Some(OwnPlaylist {
+                            id: entry["id"].as_u64()?,
+                            title: clean(entry["title"].as_str()?, 120),
+                            count: entry["track_count"].as_u64().unwrap_or(0),
+                            tracks: entry["tracks"]
+                                .as_array()
+                                .map(|list| {
+                                    list.iter().take(500).filter_map(|track| track["id"].as_u64()).collect()
+                                })
+                                .unwrap_or_default(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn playlist_track_ids(&self, playlist: u64) -> Result<Vec<u64>, ApiError> {
+        let value: serde_json::Value = self.get(&format!("/playlists/{playlist}"))?;
+        Ok(value["tracks"]
+            .as_array()
+            .ok_or(ApiError::Format)?
+            .iter()
+            .take(500)
+            .filter_map(|track| track["id"].as_u64())
+            .collect())
+    }
+
+    pub fn add_to_playlist_action(&self, playlist: u64, source: &str, track: Option<u64>) -> Result<Action, ApiError> {
+        let adding: Vec<u64> = match track {
+            Some(track) => vec![track],
+            None => self
+                .playlist(source, false)?
+                .tracks
+                .iter()
+                .filter_map(|item| item.track_id)
+                .collect(),
+        };
+        let mut tracks = self.playlist_track_ids(playlist)?;
+        let before = tracks.len();
+        for id in adding {
+            if tracks.len() >= 500 {
+                break;
+            }
+            if !tracks.contains(&id) {
+                tracks.push(id);
+            }
+        }
+        if tracks.len() == before {
+            return Err(ApiError::Format);
+        }
+        self.playlist_tracks_action(playlist, &tracks)
+    }
+
+    pub fn remove_from_playlist_action(&self, playlist: u64, track: u64) -> Result<Action, ApiError> {
+        let mut tracks = self.playlist_track_ids(playlist)?;
+        let before = tracks.len();
+        tracks.retain(|id| *id != track);
+        if tracks.len() == before {
+            return Err(ApiError::Format);
+        }
+        self.playlist_tracks_action(playlist, &tracks)
+    }
+
+    pub fn conversations(&self, me: u64) -> Option<Vec<Conversation>> {
+        let value: serde_json::Value = self
+            .get(&format!("/users/{me}/conversations?limit=50"))
+            .ok()?;
+        Some(
+            value["collection"]
+                .as_array()?
+                .iter()
+                .take(50)
+                .filter_map(|entry| {
+                    let other = entry["users"]
+                        .as_array()?
+                        .iter()
+                        .find(|user| user["id"].as_u64().is_some_and(|id| id != me))?;
+                    let last = &entry["last_message"];
+                    Some(Conversation {
+                        other: other["id"].as_u64()?,
+                        name: clean(other["username"].as_str().unwrap_or_default(), 120),
+                        avatar: other["avatar_url"].as_str().and_then(artwork_url),
+                        last: clean(last["content"].as_str().unwrap_or_default(), 200),
+                        sent_at: clean(last["sent_at"].as_str().unwrap_or_default(), 40),
+                        mine: sender_id(&last["sender"]) == Some(me)
+                            || last["sender_urn"].as_str()
+                                == Some(format!("soundcloud:users:{me}").as_str()),
+                        read: entry["read"].as_bool().unwrap_or(true),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub fn messages(
+        &self,
+        me: u64,
+        other: u64,
+        offset: Option<&str>,
+    ) -> Option<(Vec<Message>, Option<String>)> {
+        let mut path = format!("/users/{me}/conversations/{other}/messages?limit=30");
+        if let Some(offset) = offset.filter(|offset| safe_cursor(offset)) {
+            path.push_str("&offset=");
+            path.push_str(offset);
+        }
+        let value: serde_json::Value = self.get(&path).ok()?;
+        let me_urn = format!("soundcloud:users:{me}");
+        let mut list: Vec<Message> = value["collection"]
+            .as_array()?
+            .iter()
+            .take(50)
+            .map(|entry| Message {
+                mine: sender_id(&entry["sender"]) == Some(me)
+                    || entry["sender_urn"].as_str() == Some(me_urn.as_str()),
+                content: clean_block(
+                    entry["content"].as_str().unwrap_or_default().to_owned(),
+                    4000,
+                ),
+                sent_at: clean(entry["sent_at"].as_str().unwrap_or_default(), 40),
+            })
+            .collect();
+        list.sort_by(|a, b| a.sent_at.cmp(&b.sent_at));
+        let next = value["next_href"]
+            .as_str()
+            .and_then(|href| href.split_once('?'))
+            .and_then(|(_, query)| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("offset="))
+                    .map(str::to_owned)
+            })
+            .filter(|offset| safe_cursor(offset));
+        Some((list, next))
+    }
+
+    pub fn block_action(&self, user: u64, on: bool) -> Result<Action, ApiError> {
+        let path = format!("/me/mutings/soundcloud:users:{user}");
+        self.action(if on { "PUT" } else { "DELETE" }, &path, None)
+    }
+
+    pub fn blocked(&self) -> Option<HashSet<u64>> {
+        let value: serde_json::Value = self.get("/me/mutings/users/ids?limit=5000").ok()?;
+        let list = value.get("collection").unwrap_or(&value).as_array()?;
+        Some(list.iter().take(10_000).filter_map(serde_json::Value::as_u64).collect())
+    }
+
+    pub fn delete_conversation_action(&self, me: u64, other: u64) -> Result<Action, ApiError> {
+        self.action("DELETE", &format!("/users/{me}/conversations/{other}"), None)
+    }
+
+    pub fn read_conversation_action(&self, me: u64, other: u64) -> Result<Action, ApiError> {
+        let mut action = self.action(
+            "PUT",
+            &format!("/users/{me}/conversations/{other}"),
+            Some("read=true".to_owned()),
+        )?;
+        action.form = true;
+        Ok(action)
+    }
+
+    pub fn send_message_action(&self, me: u64, other: u64, text: &str) -> Result<Action, ApiError> {
+        let text: String = text.chars().take(4000).collect();
+        if text.trim().is_empty() {
+            return Err(ApiError::Format);
+        }
+        let body = serde_json::json!({ "contents": text }).to_string();
+        self.action("POST", &format!("/users/{me}/conversations/{other}"), Some(body))
+    }
+
+    pub fn raw_entity(&self, playlist: bool, id: u64) -> Result<serde_json::Value, ApiError> {
+        let kind = if playlist { "playlists" } else { "tracks" };
+        self.get(&format!("/{kind}/{id}"))
+    }
+
+    pub fn update_action(
+        &self,
+        playlist: bool,
+        id: u64,
+        fields: serde_json::Value,
+    ) -> Result<Action, ApiError> {
+        let (path, body) = if playlist {
+            (
+                format!("/playlists/{id}"),
+                serde_json::json!({ "playlist": fields }),
+            )
+        } else {
+            (
+                format!("/tracks/soundcloud:tracks:{id}"),
+                serde_json::json!({ "track": fields }),
+            )
+        };
+        self.action("PUT", &path, Some(body.to_string()))
+    }
+
+    pub fn artwork_action(
+        &self,
+        playlist: bool,
+        id: u64,
+        png_base64: String,
+    ) -> Result<Action, ApiError> {
+        let path = if playlist {
+            format!("/playlists/soundcloud:playlists:{id}/artwork")
+        } else {
+            format!("/tracks/soundcloud:tracks:{id}/artwork")
+        };
+        let body = serde_json::json!({ "image_data": png_base64 }).to_string();
+        self.action("PUT", &path, Some(body))
+    }
+
+    pub fn playlist_tracks_action(&self, playlist: u64, tracks: &[u64]) -> Result<Action, ApiError> {
+        let body = serde_json::json!({ "playlist": { "tracks": tracks } }).to_string();
+        self.action("PUT", &format!("/playlists/{playlist}"), Some(body))
+    }
+
     pub fn liked_sets(&self) -> Option<HashSet<String>> {
         let ids: serde_json::Value = self.get("/me/playlist_likes/ids?limit=5000").ok()?;
         let urns: serde_json::Value = self
@@ -1745,9 +2035,17 @@ fn item(raw: RawItem) -> Option<Item> {
         .as_deref()
         .filter(|_| kind == "system-playlist")
         .or(raw.title.as_deref())?;
+    let username = user.and_then(|user| user.username.as_deref());
+    let artist = raw
+        .publisher_metadata
+        .as_ref()
+        .and_then(|meta| meta.artist.as_deref())
+        .map(str::trim)
+        .filter(|artist| kind == "track" && !artist.is_empty())
+        .filter(|artist| username.is_none_or(|name| !name.eq_ignore_ascii_case(artist)));
     let subtitle = match kind {
         "system-playlist" => raw.short_description.as_deref().or(raw.title.as_deref()),
-        _ => user.and_then(|user| user.username.as_deref()),
+        _ => artist.or(username),
     };
     let artwork = raw
         .artwork_url
@@ -1988,6 +2286,18 @@ pub fn encode(text: &str) -> String {
             _ => format!("%{byte:02X}"),
         })
         .collect()
+}
+
+fn sender_id(value: &serde_json::Value) -> Option<u64> {
+    value.as_u64().or_else(|| value["id"].as_u64())
+}
+
+fn safe_cursor(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 256
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'%' | b'.' | b'-' | b'_' | b':'))
 }
 
 fn clean(text: &str, max_chars: usize) -> String {

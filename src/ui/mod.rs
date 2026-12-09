@@ -8,6 +8,10 @@ mod home;
 mod input;
 mod lazy;
 mod library;
+mod edit;
+mod menu;
+mod messages;
+mod peek;
 mod notices;
 mod pages;
 mod player;
@@ -85,6 +89,7 @@ pub enum Page {
     Playlist(u64),
     People(People, u64),
     Notifications,
+    Messages(u64),
     Library(Lib),
 }
 
@@ -204,6 +209,7 @@ pub struct LikesView {
 pub struct PlaylistView {
     key: u64,
     detail: Option<api::PlaylistDetail>,
+    owner: Option<api::Profile>,
     loading: bool,
 }
 
@@ -330,6 +336,16 @@ pub struct Root {
     waves: HashMap<String, Arc<Vec<f32>>>,
     comment: Comment,
     copied: Option<u64>,
+    menu: Option<menu::Menu>,
+    last_failure: Option<String>,
+    chat: messages::Chat,
+    entity_editor: Option<edit::Editor>,
+    peek: peek::Peek,
+    menu_stamp: usize,
+    reposted: HashSet<u64>,
+    reposted_sets: HashSet<u64>,
+    own_playlists: Option<Vec<api::OwnPlaylist>>,
+    own_loading: bool,
     copy_stamp: usize,
     liked_sets: HashSet<String>,
     start_ratio: Option<f32>,
@@ -520,6 +536,16 @@ impl Root {
                 reply: None,
             },
             copied: None,
+            menu: None,
+            last_failure: None,
+            chat: messages::Chat::default(),
+            entity_editor: None,
+            peek: peek::Peek::default(),
+            menu_stamp: 0,
+            reposted: HashSet::new(),
+            reposted_sets: HashSet::new(),
+            own_playlists: None,
+            own_loading: false,
             copy_stamp: 0,
             liked_sets: HashSet::new(),
             start_ratio: None,
@@ -663,6 +689,8 @@ impl Root {
     }
 
     fn open(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.dismiss_peek();
+        self.close_menu(cx);
         if self.page == page {
             return;
         }
@@ -727,6 +755,10 @@ impl Root {
             Page::Notifications => {
                 self.detail_scroll.reset();
                 self.load_notifications(cx);
+            }
+            Page::Messages(other) => {
+                self.detail_scroll.reset();
+                self.enter_messages(other, cx);
             }
             Page::Library(_) => {
                 self.detail_scroll.reset();
@@ -889,11 +921,18 @@ impl Root {
         }
         let page = self.page;
         self.refreshing = Some(page);
+        self.requested.retain(|key| !key.starts_with("set:"));
+        self.own_playlists = None;
         cx.notify();
         match page {
             Page::Home | Page::Feed => self.refresh_library(cx),
             Page::Notifications => {
                 self.load_notifications(cx);
+                self.refreshing = None;
+            }
+            Page::Messages(other) => {
+                self.load_conversations(cx);
+                self.enter_messages(other, cx);
                 self.refreshing = None;
             }
             Page::Library(_) => {
@@ -1237,6 +1276,7 @@ impl Root {
             self.playlist_view = Some(PlaylistView {
                 key,
                 detail: None,
+                owner: None,
                 loading: true,
             });
         }
@@ -1265,11 +1305,43 @@ impl Root {
                 let hero = detail
                     .as_ref()
                     .and_then(|detail| detail.item.artwork.clone());
+                let owner = detail
+                    .as_ref()
+                    .and_then(|detail| detail.item.user_id)
+                    .filter(|user| view.owner.as_ref().is_none_or(|owner| owner.id != *user));
                 view.detail = detail;
                 view.loading = false;
+                if let Some(user) = owner {
+                    this.load_playlist_owner(key, user, cx);
+                }
                 this.request_images(images, cx);
                 if let Some(url) = hero {
                     this.request_hero(url, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn load_playlist_owner(&mut self, key: u64, user: u64, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { session.profile(user).ok() })
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(owner) = found else {
+                    return;
+                };
+                let avatar = owner.avatar.clone();
+                if let Some(view) = this.playlist_view.as_mut().filter(|view| view.key == key) {
+                    view.owner = Some(owner);
+                }
+                if let Some(avatar) = avatar {
+                    this.request_images(vec![avatar], cx);
                 }
                 cx.notify();
             })
@@ -1573,6 +1645,29 @@ impl Root {
             .map(|item| item.id.clone())
             .filter(|urn| self.requested.insert(format!("set:{urn}")))
             .collect();
+        self.fetch_sets(urns, cx);
+    }
+
+    pub(super) fn playlist_changed(&mut self, playlist: u64, cx: &mut Context<Self>) {
+        let urn = format!("soundcloud:playlists:{playlist}");
+        self.fetched.retain(|page, _| !matches!(page, Page::Playlist(_)));
+        if self.sets.contains_key(&urn) {
+            self.requested.insert(format!("set:{urn}"));
+            self.fetch_sets(vec![urn.clone()], cx);
+        } else {
+            self.requested.remove(&format!("set:{urn}"));
+        }
+        let open = self
+            .playlist_view
+            .as_ref()
+            .filter(|view| view.detail.as_ref().is_some_and(|detail| detail.item.id == urn))
+            .map(|view| view.key);
+        if let Some(key) = open {
+            self.load_playlist(key, true, cx);
+        }
+    }
+
+    fn fetch_sets(&mut self, urns: Vec<String>, cx: &mut Context<Self>) {
         if urns.is_empty() {
             return;
         }
@@ -2554,6 +2649,12 @@ impl Root {
             .filter(|item| item.track_id.is_some())
             .cloned()
         {
+            if let Some(art) = played.artwork.clone() {
+                self.request_hero(art, cx);
+            }
+            if let Some(wave) = played.waveform.clone() {
+                self.request_waves(vec![wave], cx);
+            }
             self.note_played(played, cx);
         }
         let Some(now) = self.now.as_mut() else {
@@ -2794,6 +2895,10 @@ impl Root {
         }
     }
 
+    pub fn buffering(&self) -> bool {
+        self.starting()
+    }
+
     pub fn item_likeable(item: &Item) -> bool {
         item.track_id.is_some()
             || item.id.starts_with("soundcloud:playlists:")
@@ -2908,9 +3013,22 @@ impl Root {
                     .and_then(|action| action::open(&action, parent, this.scale));
                 match opened {
                     Some((_, events)) => Self::watch_web(events, cx, move |this, found, cx| {
-                        finish(this, found.as_deref() == Some("ok"), cx)
+                        let ok = found.as_deref() == Some("ok");
+                        this.last_failure = if ok {
+                            None
+                        } else {
+                            Some(
+                                found
+                                    .map(|text| {
+                                        text.trim_start_matches("fail:").chars().take(160).collect()
+                                    })
+                                    .unwrap_or_else(|| "no response".to_owned()),
+                            )
+                        };
+                        finish(this, ok, cx)
                     }),
                     None => {
+                        this.last_failure = Some("request was not built".to_owned());
                         finish(this, false, cx);
                         cx.notify();
                     }
@@ -3068,6 +3186,8 @@ impl Root {
                     this.request_sets(&feed, cx);
                     this.load_notifications(cx);
                     this.load_liked_sets(cx);
+                    this.load_reposts(cx);
+                    this.load_conversations(cx);
                     if this.settings.general.check_updates_on_startup
                         && this.requested.insert("update-check".to_owned())
                     {
@@ -3313,6 +3433,7 @@ impl Root {
             self.close_notices(cx);
             return;
         }
+        self.chat.popup = false;
         self.notice_popup = true;
         self.load_notifications(cx);
         cx.notify();
@@ -3792,6 +3913,7 @@ impl Root {
             (_, Page::Playlist(_)) => pages::playlist(self, cx).into_any_element(),
             (_, Page::People(..)) => pages::people(self, cx).into_any_element(),
             (_, Page::Notifications) => notices::page(self, cx).into_any_element(),
+            (_, Page::Messages(_)) => messages::page(self, cx).into_any_element(),
         }
     }
 
@@ -3906,9 +4028,10 @@ impl Render for Root {
                         .child(content)
                         .when(self.state == State::Ready, |el| {
                             el.child(match self.page {
-                                Page::Home => self.home_scroll.driver(),
-                                Page::Feed => self.feed_scroll.driver(),
-                                _ => self.detail_scroll.driver(),
+                                Page::Home => self.home_scroll.driver().into_any_element(),
+                                Page::Feed => self.feed_scroll.driver().into_any_element(),
+                                Page::Messages(_) => div().into_any_element(),
+                                _ => self.detail_scroll.driver().into_any_element(),
                             })
                         }),
                 ),
@@ -3925,8 +4048,12 @@ impl Render for Root {
                 el.child(settings::overlay(self, panel, cx))
             })
             .children(profile::overlays(self, cx))
+            .children(edit::render(self, cx))
             .child(top_bar::render(self, account, window, cx))
             .children(notices::popup(self, cx))
+            .children(messages::popup(self, cx))
+            .children(peek::render(self, cx))
+            .children(menu::render(self, cx))
     }
 }
 
@@ -4079,6 +4206,21 @@ fn shuffled(items: &[Item], keep: usize) -> (Vec<Item>, usize) {
 
 const BLUR: f32 = 48.;
 const SATURATION: f32 = 1.6;
+
+pub fn popover(radius: f32, shown: f32) -> gpui::AnyElement {
+    if theme::is_glass() {
+        return glass_fade(radius, 0., shown).into_any_element();
+    }
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .bg(theme::popover())
+        .border_1()
+        .border_color(theme::stroke())
+        .shadow_lg()
+        .into_any_element()
+}
 
 pub fn glass(radius: f32, hover: f32) -> impl IntoElement {
     glass_fade(radius, hover, 1.)

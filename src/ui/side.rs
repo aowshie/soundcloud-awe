@@ -4,6 +4,7 @@ use super::feed::{compact, link_text};
 use super::player::button;
 use super::{List, Page, Root, ago, artwork};
 use crate::api::{Item, Profile, UserComment};
+use super::peek::Peekable;
 use crate::theme;
 
 pub const WIDTH: f32 = 320.;
@@ -171,6 +172,7 @@ pub fn track_row(
             hover,
             current,
             playing,
+            loading: current && root.buffering(),
         },
         root,
     )
@@ -218,14 +220,28 @@ pub fn track_row(
                 .children(icon_stat("icons/comment.svg", item.comments)),
         );
     }
-    div()
-        .id(key.clone())
+    super::menu::context(div().id(key.clone()), item, cx)
         .flex()
         .items_center()
         .gap(px(12.))
         .on_hover(root.fades.hover(key))
         .child(art)
         .child(text)
+        .when(track_id.is_some(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .opacity(hover)
+                    .child(super::menu::more_button(
+                        format!("{prefix}-more-{index}"),
+                        32.,
+                        16.,
+                        item,
+                        root,
+                        cx,
+                    )),
+            )
+        })
         .children(track_id.zip(item.permalink.clone()).map(|(id, link)| {
             let copied = root.copied == Some(id);
             div()
@@ -334,7 +350,7 @@ pub fn person_row(
         .gap(px(12.))
         .cursor_pointer()
         .opacity(root.fades.dim(&key))
-        .on_hover(root.fades.hover(key.clone()))
+        .peek(id, key.clone(), root, cx)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)))
         .child(
             div()
@@ -417,10 +433,8 @@ pub fn faces(
                 .bg(theme::card())
                 .cursor_pointer()
                 .opacity(root.fades.dim(&key))
-                .on_hover(root.fades.hover(key.clone()))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)),
-                )
+                .peek(id, key.clone(), root, cx)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)))
                 .child(artwork(
                     root.image(person.avatar.as_ref(), FACE),
                     FACE - 4.,

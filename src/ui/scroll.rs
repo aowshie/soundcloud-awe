@@ -33,6 +33,18 @@ pub struct Smooth {
 }
 
 impl Smooth {
+    pub fn nudge(&self, dy: f32) {
+        let offset = self.handle.offset();
+        self.handle.set_offset(point(offset.x, offset.y + px(dy)));
+        if let Some(goal) = self.target.get() {
+            self.target.set(Some(goal + dy));
+        }
+    }
+
+    pub fn stop(&self) {
+        self.target.set(None);
+    }
+
     pub fn reset(&self) {
         self.target.set(None);
         self.auto.set(None);

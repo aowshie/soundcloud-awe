@@ -5,6 +5,7 @@ use gpui::{
 
 use super::{Page, People, Root, ago, artwork, glass, heading, side};
 use crate::api::{Notice, Notification};
+use super::peek::Peekable;
 use crate::theme;
 
 const AVATAR: f32 = 48.;
@@ -108,6 +109,7 @@ fn row(
         .bg(theme::card())
         .cursor_pointer()
         .opacity(root.fades.dim(&avatar_key))
+        .peek(user, avatar_key.clone(), root, cx)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(user), cx)))
         .child(artwork(
             root.image(notice.user.avatar.as_ref(), AVATAR),
@@ -121,7 +123,7 @@ fn row(
         .cursor_pointer()
         .font_weight(FontWeight::BOLD)
         .text_color(theme::mix(theme::fg(), theme::fg_2(), name_hover * 0.5))
-        .on_hover(root.fades.hover(name_key))
+        .peek(user, name_key, root, cx)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(user), cx)))
         .child(notice.user.name.clone());
     let text = div()
@@ -270,7 +272,7 @@ pub fn popup(root: &Root, cx: &mut Context<Root>) -> Option<gpui::AnyElement> {
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .child(super::glass_fade(16., 0., shown))
+                    .child(super::popover(16., shown))
                     .child(
                         div()
                             .text_size(px(20.))
@@ -362,7 +364,7 @@ fn filter(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                             this.filter_menu = false;
                             cx.notify();
                         }))
-                        .child(glass(14., 0.))
+                        .child(super::popover(14., 1.))
                         .children(options.into_iter().enumerate().map(|(index, option)| {
                             let item = SharedString::from(format!("notice-filter-{index}"));
                             let hover = root.fades.value(&item);

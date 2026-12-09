@@ -6,6 +6,7 @@ use super::{
     HERO, List, Page, People, Root, Scope, ago, artwork, duration, glass, heading, side, skeleton,
 };
 use crate::api::{CommentEntry, CommentSort, Item, Profile, Tab};
+use super::peek::Peekable;
 use crate::theme;
 
 const ART: f32 = 168.;
@@ -360,7 +361,51 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .min_w_0()
                 .child(feed::comment_field(track_id, FIELD, true, None, root, cx)),
         )
-        .children(copy);
+        .children(copy)
+        .child({
+            let key = "detail-more";
+            let hover = root.fades.value(key);
+            let chosen = item.clone();
+            root.fades
+                .pressable(div().id(key), key)
+                .flex_none()
+                .size(px(FIELD))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
+                .opacity(root.fades.dim(key))
+                .on_hover(root.fades.hover(key))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    this.open_menu(chosen.clone(), event.position(), cx)
+                }))
+                .child(
+                    svg()
+                        .path("icons/more.svg")
+                        .size(px(18.))
+                        .text_color(theme::mix(theme::fg_2(), theme::fg(), hover)),
+                )
+        })
+        .when(
+            item.user_id.is_some() && item.user_id == root.library.user_id,
+            |el| {
+                el.child(
+                    pill(
+                        "detail-edit",
+                        "icons/edit.svg",
+                        crate::i18n::tr("Edit").into(),
+                        false,
+                        None,
+                        root,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.edit_track(track_id, window, cx)
+                    })),
+                )
+            },
+        );
     let meta = div()
         .flex()
         .items_center()
@@ -741,10 +786,8 @@ fn likers_line(
                 .border_1()
                 .border_color(theme::mix(theme::stroke(), theme::fg_3(), hover))
                 .opacity(root.fades.dim("likers-avatar"))
-                .on_hover(root.fades.hover("likers-avatar"))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)),
-                )
+                .peek(id, "likers-avatar", root, cx)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)))
                 .child(artwork(root.image(first.avatar.as_ref(), 22.), 22., 11.))
         })
         .child(link_text(
@@ -850,7 +893,7 @@ fn big_play(
                 this.play_list(list, 0, cx);
             }
         }))
-        .child(super::cover::glyph(playing, 24., theme::bg(), press))
+        .child(super::cover::glyph(playing, current && root.buffering(), 24., theme::bg(), press))
 }
 
 fn comment_row(
@@ -1533,7 +1576,7 @@ pub(super) fn person_card(
         .gap(px(8.))
         .cursor_pointer()
         .opacity((1. - 0.15 * hover) * root.fades.dim(&key))
-        .on_hover(root.fades.hover(key))
+        .peek(id, key, root, cx)
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)))
         .child(
             div()
@@ -1762,8 +1805,7 @@ pub fn set_row(
         .track_id
         .is_some_and(|id| root.library.liked.contains(&id));
     let track_id = item.track_id;
-    root.fades
-        .pressable(div().id(key.clone()), &key)
+    super::menu::context(root.fades.pressable(div().id(key.clone()), &key), item, cx)
         .h(px(48.))
         .px(px(8.))
         .flex()
@@ -1793,6 +1835,7 @@ pub fn set_row(
                 hover,
                 current,
                 playing,
+                loading: current && root.buffering(),
             },
             root,
         ))
@@ -1845,6 +1888,21 @@ pub fn set_row(
                     cx,
                 ))),
         )
+        .when(track_id.is_some(), |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .opacity(hover)
+                    .child(super::menu::more_button(
+                        format!("{prefix}-more-{index}"),
+                        28.,
+                        14.,
+                        item,
+                        root,
+                        cx,
+                    )),
+            )
+        })
         .children(item.permalink.clone().zip(track_id).map(|(link, id)| {
             let copied = root.copied == Some(id);
             div()
@@ -1944,6 +2002,17 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     });
     let playing =
         current && (root.status.playing || root.now.as_ref().is_some_and(|now| now.loading));
+    let live = root
+        .now
+        .as_ref()
+        .and_then(|now| now.queue.get(now.index))
+        .and_then(|now| {
+            detail
+                .tracks
+                .iter()
+                .position(|track| track.track_id.is_some() && track.track_id == now.track_id)
+                .map(|index| (index, now.clone()))
+        });
     let counter = div()
         .flex_none()
         .size(px(104.))
@@ -2023,12 +2092,50 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 ),
         )
         .child(div().flex_1())
-        .child(counter);
+        .child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .when_some(live.as_ref(), |el, (index, track)| {
+                            el.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(16.))
+                                    .text_color(theme::fg_2())
+                                    .child(format!("{} — {}", track.subtitle, track.title)),
+                            )
+                            .child(div().h(px(WAVE)).flex().flex_col().child(feed::wave(
+                                "playlist-hero",
+                                List::Playlist,
+                                *index,
+                                root,
+                                track,
+                                cx,
+                            )))
+                        }),
+                )
+                .child(counter),
+        );
+    let art = live
+        .as_ref()
+        .and_then(|(_, track)| root.hero(track.artwork.as_ref()))
+        .or_else(|| root.hero(item.artwork.as_ref()));
     let hero = hero_card(
         left,
-        artwork(root.hero(item.artwork.as_ref()), HERO, 12.),
+        artwork(art, HERO, 12.),
         ambient(item.artwork.as_ref(), root),
     );
+    let own = item.user_id.is_some() && item.user_id == root.library.user_id;
+    let set_id = crate::api::playlist_number(&item.id);
     let actions = div()
         .flex()
         .items_center()
@@ -2046,7 +2153,106 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_link(0, link.clone(), cx)),
             )
-        }));
+        }))
+        .child({
+            let chosen = item.clone();
+            pill(
+                "playlist-more",
+                "icons/more.svg",
+                crate::i18n::tr("More").into(),
+                false,
+                None,
+                root,
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.open_menu(chosen.clone(), event.position(), cx)
+            }))
+        })
+        .when_some(set_id.filter(|_| own), |el, id| {
+            el.child(
+                pill(
+                    "playlist-edit",
+                    "icons/edit.svg",
+                    crate::i18n::tr("Edit").into(),
+                    false,
+                    None,
+                    root,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.edit_playlist(id, window, cx)
+                })),
+            )
+        });
+    let owner = view.and_then(|view| view.owner.as_ref()).map(|owner| {
+        let user = owner.id;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .p(px(12.))
+            .rounded(px(14.))
+            .bg(theme::glass())
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(56.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .child(artwork(root.image(owner.avatar.as_ref(), 56.), 56., 28.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(link_text(
+                        "playlist-owner-name".into(),
+                        owner.name.clone(),
+                        Some(Page::User(user)),
+                        15.,
+                        20.,
+                        theme::fg(),
+                        true,
+                        root,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .text_size(px(13.))
+                            .text_color(theme::fg_3())
+                            .children(owner.followers.map(|count| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(svg().path("icons/user.svg").size(px(12.)).text_color(theme::fg_3()))
+                                    .child(feed::compact(count))
+                            }))
+                            .children(owner.tracks.map(|count| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(svg().path("icons/tracks.svg").size(px(12.)).text_color(theme::fg_3()))
+                                    .child(feed::compact(count))
+                            })),
+                    ),
+            )
+            .when(!own && root.library.user_id.is_some(), |el| {
+                el.child(side::follow_button(
+                    "playlist-owner-follow".into(),
+                    user,
+                    "Follow",
+                    root,
+                    cx,
+                ))
+            })
+    });
     let list = super::lazy::list(
         &root.lazy,
         "playlist",
@@ -2076,6 +2282,7 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .flex_col()
         .gap(px(16.))
         .child(actions)
+        .children(owner)
         .child(list);
     let mut aside = div().flex_none().w(px(SIDE)).flex().flex_col().gap(px(24.));
     if !detail.description.is_empty() {

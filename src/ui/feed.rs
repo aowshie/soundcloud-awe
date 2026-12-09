@@ -378,8 +378,7 @@ pub fn card(
     }
     body = body.child(actions(track, root, cx));
 
-    div()
-        .id(key)
+    super::menu::context(div().id(key), track, cx)
         .flex()
         .items_start()
         .gap(px(20.))
@@ -403,7 +402,17 @@ pub fn link_text(
 ) -> impl IntoElement {
     let key = SharedString::from(id);
     let hover = root.fades.value(&key);
-    div().flex().min_w_0().child(
+    let anchor = match target {
+        Some(Page::User(_)) => Some(super::peek::anchor()),
+        _ => None,
+    };
+    let bounds = anchor.as_ref().map(|(store, _)| store.clone());
+    div()
+        .flex()
+        .min_w_0()
+        .relative()
+        .children(anchor.map(|(_, probe)| probe))
+        .child(
         root.fades
             .pressable(div().id(key.clone()), &key)
             .opacity(root.fades.dim(&key))
@@ -414,8 +423,17 @@ pub fn link_text(
             .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
             .text_color(theme::mix(color, theme::fg(), hover * 0.6))
             .when_some(target, |el, page| {
+                let fade = root.fades.hover(key);
+                let el = match page {
+                    Page::User(user) => el.on_hover(super::peek::hover(
+                        user,
+                        bounds.clone().unwrap_or_default(),
+                        fade,
+                        cx,
+                    )),
+                    _ => el.on_hover(fade),
+                };
                 el.cursor_pointer()
-                    .on_hover(root.fades.hover(key))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.open(page, cx)
@@ -450,7 +468,9 @@ pub fn play_button(
 ) -> impl IntoElement {
     button(
         format!("play-{id}"),
-        if playing {
+        if current && root.buffering() {
+            "icons/spinner.svg"
+        } else if playing {
             "icons/pause.svg"
         } else {
             "icons/play.svg"
@@ -713,23 +733,22 @@ pub fn comment_field(
 }
 
 pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
-    let track_id = track.track_id.unwrap_or(0);
-    let liked = track
-        .track_id
-        .is_some_and(|id| root.library.liked.contains(&id));
-    let copied = track.track_id.is_some() && root.copied == track.track_id;
+    let liked = root.item_liked(track);
+    let copy_key = Root::link_key(track);
     let copy = track.permalink.clone().map(|link| {
         super::player::link_button(
             format!("copy-{}", track.id),
             ACTIONS,
             16.,
-            copied.then_some(root.copy_stamp),
+            root.copied_stamp(copy_key),
             &root.fades,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.copy_link(track_id, link.clone(), cx)
+            cx.stop_propagation();
+            this.copy_link(copy_key, link.clone(), cx)
         }))
     });
+    let likeable = Root::item_likeable(track);
     let stat = |path: &'static str, value: Option<u64>, color| {
         value.map(|value| {
             div()
@@ -758,7 +777,8 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .when_some(track.track_id, |el, id| {
+                .when(likeable, |el| {
+                    let target = track.clone();
                     let key = SharedString::from(format!("like-{}", track.id));
                     let hover = root.fades.value(&key);
                     let color = if liked {
@@ -778,7 +798,7 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                             .on_hover(root.fades.hover(key))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.toggle_like_for(id, window, cx)
+                                this.toggle_item_like(&target, window, cx)
                             }))
                             .child(
                                 svg()
@@ -793,7 +813,43 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                             .children(likes.map(compact)),
                     )
                 })
-                .children(copy),
+                .when(likeable, |el| {
+                    let target = track.clone();
+                    let reposted = root.item_reposted(track);
+                    let key = SharedString::from(format!("repost-{}", track.id));
+                    let hover = root.fades.value(&key);
+                    let color = if reposted {
+                        theme::fg()
+                    } else {
+                        theme::mix(theme::fg_3(), theme::fg(), hover)
+                    };
+                    el.child(
+                        root.fades
+                            .pressable(div().id(key.clone()), &key)
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .opacity(root.fades.dim(&key))
+                            .text_color(color)
+                            .on_hover(root.fades.hover(key))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_repost(target.clone(), window, cx)
+                            }))
+                            .child(svg().path("icons/repeat.svg").size(px(12.)).text_color(color))
+                            .children(track.reposts.map(compact)),
+                    )
+                })
+                .children(copy)
+                .child(super::menu::more_button(
+                    format!("more-{}", track.id),
+                    ACTIONS,
+                    16.,
+                    track,
+                    root,
+                    cx,
+                )),
         )
         .child(
             div()

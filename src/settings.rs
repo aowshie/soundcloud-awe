@@ -217,6 +217,7 @@ pub struct Settings {
     pub content: Content,
     pub content_width: Option<u32>,
     pub content_bar: bool,
+    pub volume_vertical: bool,
     pub discord: Discord,
     pub volume: Option<f32>,
     pub zoom: Option<f32>,

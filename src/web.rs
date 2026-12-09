@@ -308,7 +308,7 @@ fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
                 .with_initialization_script(script)
                 .with_navigation_handler(|url| url.starts_with("https://"))
                 .with_new_window_req_handler(|url, _| {
-                    if url.starts_with("https://") {
+                    if url.starts_with("https://") || url == "about:blank" {
                         wry::NewWindowResponse::Allow
                     } else {
                         wry::NewWindowResponse::Deny

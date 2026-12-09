@@ -69,7 +69,14 @@ icons!(
     "mac_min",
     "mac_max",
     "hint",
-    "note"
+    "note",
+    "more",
+    "check",
+    "next_up",
+    "playlist_add",
+    "station",
+    "mail",
+    "trash"
 );
 
 impl AssetSource for Assets {

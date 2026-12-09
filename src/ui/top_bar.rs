@@ -37,6 +37,8 @@ pub fn render(
         room,
         fades,
         root.bell_hovered.clone(),
+        root.chat.hovered.clone(),
+        root.chat.unread(),
         split,
         cx,
     );
@@ -360,6 +362,8 @@ fn account(
     room: f32,
     fades: &Fades,
     bell: std::rc::Rc<std::cell::Cell<bool>>,
+    mail: std::rc::Rc<std::cell::Cell<bool>>,
+    unread: bool,
     split: bool,
     cx: &mut Context<Root>,
 ) -> AnyElement {
@@ -389,6 +393,32 @@ fn account(
             .into_any_element();
     }
     row.child(
+        div()
+            .relative()
+            .child(
+                round_button("messages", "icons/mail.svg", fades)
+                    .on_hover({
+                        let fade = fades.hover("messages");
+                        move |inside: &bool, window: &mut Window, cx: &mut App| {
+                            mail.set(*inside);
+                            fade(inside, window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_chat(cx))),
+            )
+            .when(unread, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(6.))
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(theme::accent()),
+                )
+            }),
+    )
+    .child(
         round_button("notifications", "icons/bell.svg", fades)
             .on_hover({
                 let bell = bell.clone();
@@ -503,7 +533,7 @@ fn profile_menu(room: f32, fades: &Fades, cx: &mut Context<Root>) -> impl IntoEl
                 this.profile_menu = false;
                 cx.notify();
             }))
-            .child(glass(14., 0.))
+            .child(super::popover(14., 1.))
             .child(
                 fades
                     .pressable(div().id(item), item)
