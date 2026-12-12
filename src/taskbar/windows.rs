@@ -15,15 +15,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use super::Button;
+
 const SUBCLASS: usize = 0x5343;
 const FIRST: u32 = 0x5300;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Button {
-    Previous,
-    Toggle,
-    Next,
-}
 
 static CLICKS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 static CREATED: AtomicU32 = AtomicU32::new(0);
@@ -128,10 +123,10 @@ impl Taskbar {
             }
             let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64) as u32;
             let icons = [
-                icon(include_bytes!("../assets/icons/backward.svg"), size)?,
-                icon(include_bytes!("../assets/icons/play.svg"), size)?,
-                icon(include_bytes!("../assets/icons/pause.svg"), size)?,
-                icon(include_bytes!("../assets/icons/forward.svg"), size)?,
+                icon(include_bytes!("../../assets/icons/backward.svg"), size)?,
+                icon(include_bytes!("../../assets/icons/play.svg"), size)?,
+                icon(include_bytes!("../../assets/icons/pause.svg"), size)?,
+                icon(include_bytes!("../../assets/icons/forward.svg"), size)?,
             ];
             Some(Self {
                 list,

@@ -11,6 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 static OWNED: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 
+use super::rgba;
 use crate::settings::AppIcon;
 
 pub fn hwnd(window: &gpui::Window) -> Option<isize> {
@@ -68,19 +69,6 @@ pub fn protect(hwnd: isize, on: bool) {
             if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE },
         );
     }
-}
-
-pub fn rgba(icon: AppIcon, size: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let bytes: &[u8] = match icon {
-        AppIcon::One => include_bytes!("../assets/appicons/1.png"),
-        AppIcon::Two => include_bytes!("../assets/appicons/2.png"),
-        AppIcon::Three => include_bytes!("../assets/appicons/3.png"),
-        AppIcon::Four => include_bytes!("../assets/appicons/4.png"),
-    };
-    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let image = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
-    let (width, height) = image.dimensions();
-    Some((image.into_raw(), width, height))
 }
 
 pub fn set_icon(hwnd: isize, icon: AppIcon) {
