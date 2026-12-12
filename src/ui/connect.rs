@@ -52,18 +52,43 @@ pub fn sign_in_prompt(fades: &Fades, cx: &mut Context<Root>) -> impl IntoElement
     )
 }
 
-pub fn failed(fades: &Fades, cx: &mut Context<Root>) -> impl IntoElement {
+pub fn failed(fades: &Fades, session_unverified: bool, cx: &mut Context<Root>) -> impl IntoElement {
+    use crate::i18n::tr;
+
+    let (heading, description) = if session_unverified {
+        (
+            tr("Could not verify your SoundCloud session"),
+            tr("Try again, or sign in again if the problem persists."),
+        )
+    } else {
+        (
+            tr("Could not reach SoundCloud"),
+            tr("Check the connection and try again."),
+        )
+    };
     centered(
-        card()
-            .child(title("Could not reach SoundCloud"))
-            .child(text(crate::i18n::tr("Check the connection and try again.")))
-            .child(div().pt(px(8.)).child(button(
-                "retry",
-                crate::i18n::tr("Try again"),
-                true,
-                fades,
-                cx.listener(|this, _: &ClickEvent, _, cx| this.load(cx)),
-            ))),
+        card().child(title(heading)).child(text(description)).child(
+            div()
+                .flex()
+                .gap(px(8.))
+                .pt(px(8.))
+                .child(button(
+                    "retry",
+                    tr("Try again"),
+                    true,
+                    fades,
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.load(cx)),
+                ))
+                .when(session_unverified, |row| {
+                    row.child(button(
+                        "sign-in-again",
+                        tr("Sign in again"),
+                        false,
+                        fades,
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.sign_in(window, cx)),
+                    ))
+                }),
+        ),
     )
 }
 

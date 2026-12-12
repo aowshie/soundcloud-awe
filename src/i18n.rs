@@ -166,6 +166,12 @@ pub fn tr(text: &'static str) -> &'static str {
         "Try again" => "Повторить",
         "Home" => "Главная",
         "Check the connection and try again." => "Проверьте подключение и попробуйте снова.",
+        "Could not reach SoundCloud" => "Не удалось подключиться к SoundCloud",
+        "Could not verify your SoundCloud session" => "Не удалось проверить сессию SoundCloud",
+        "Try again, or sign in again if the problem persists." => {
+            "Повторите попытку. Если ошибка сохранится, войдите заново."
+        }
+        "Sign in again" => "Войти заново",
         "Related tracks" => "Похожие треки",
         "Follow back" => "Подписаться в ответ",
         "Can't play this track" => "Не удалось воспроизвести трек",

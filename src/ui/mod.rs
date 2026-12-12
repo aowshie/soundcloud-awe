@@ -310,6 +310,7 @@ pub enum State {
     Loading,
     Ready,
     Failed,
+    SessionUnverified,
 }
 
 pub struct Root {
@@ -916,7 +917,11 @@ impl Root {
     }
 
     fn refresh_page(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing.is_some() {
+        if self.refreshing.is_some() || self.state == State::Loading {
+            return;
+        }
+        if self.state != State::Ready {
+            self.load(cx);
             return;
         }
         let page = self.page;
@@ -972,17 +977,25 @@ impl Root {
     fn refresh_library(&mut self, cx: &mut Context<Self>) {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
+            let request_session = session.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { session.library() })
+                .spawn(async move { request_session.library() })
                 .await;
             this.update(cx, |this, cx| {
-                if let Ok(library) = result {
-                    this.library = library;
-                    this.fetch_images(cx);
-                    this.fetch_waves(cx);
-                    let feed = this.library.feed.clone();
-                    this.request_sets(&feed, cx);
+                if !Arc::ptr_eq(&session, &this.session) || this.state != State::Ready {
+                    return;
+                }
+                match result {
+                    Ok(library) => {
+                        this.library = library;
+                        this.fetch_images(cx);
+                        this.fetch_waves(cx);
+                        let feed = this.library.feed.clone();
+                        this.request_sets(&feed, cx);
+                    }
+                    Err(ApiError::Unauthorized) => this.state = State::SessionUnverified,
+                    Err(_) => {}
                 }
                 this.settle(Page::Home, cx);
                 this.settle(Page::Feed, cx);
@@ -3169,37 +3182,41 @@ impl Root {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.state = State::Loading;
+        self.refreshing = None;
         cx.notify();
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
+            let request_session = session.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { session.library() })
+                .spawn(async move { request_session.library() })
                 .await;
-            this.update(cx, |this, cx| match result {
-                Ok(library) => {
-                    this.library = library;
-                    this.state = State::Ready;
-                    this.fetch_images(cx);
-                    this.fetch_waves(cx);
-                    let feed = this.library.feed.clone();
-                    this.request_sets(&feed, cx);
-                    this.load_notifications(cx);
-                    this.load_liked_sets(cx);
-                    this.load_reposts(cx);
-                    this.load_conversations(cx);
-                    if this.settings.general.check_updates_on_startup
-                        && this.requested.insert("update-check".to_owned())
-                    {
-                        this.check_update(true, cx);
+            this.update(cx, |this, cx| {
+                if !Arc::ptr_eq(&session, &this.session) {
+                    return;
+                }
+                match result {
+                    Ok(library) => {
+                        this.library = library;
+                        this.state = State::Ready;
+                        this.fetch_images(cx);
+                        this.fetch_waves(cx);
+                        let feed = this.library.feed.clone();
+                        this.request_sets(&feed, cx);
+                        this.load_notifications(cx);
+                        this.load_liked_sets(cx);
+                        this.load_reposts(cx);
+                        this.load_conversations(cx);
+                        if this.settings.general.check_updates_on_startup
+                            && this.requested.insert("update-check".to_owned())
+                        {
+                            this.check_update(true, cx);
+                        }
                     }
-                    cx.notify();
+                    Err(ApiError::Unauthorized) => this.state = State::SessionUnverified,
+                    Err(_) => this.state = State::Failed,
                 }
-                Err(ApiError::Unauthorized) => this.sign_out(cx),
-                Err(_) => {
-                    this.state = State::Failed;
-                    cx.notify();
-                }
+                cx.notify();
             })
             .ok();
         })
@@ -3895,7 +3912,10 @@ impl Root {
 
     fn page_content(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         match (self.state, page) {
-            (State::Failed, _) => connect::failed(&self.fades, cx).into_any_element(),
+            (State::Failed | State::SessionUnverified, _) => {
+                connect::failed(&self.fades, self.state == State::SessionUnverified, cx)
+                    .into_any_element()
+            }
             (_, Page::Feed) if !self.signed_in_now() => {
                 connect::sign_in_prompt(&self.fades, cx).into_any_element()
             }
