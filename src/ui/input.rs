@@ -59,6 +59,18 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("escape", Cancel, context),
     ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-a", SelectAll, context),
+        KeyBinding::new("cmd-v", Paste, context),
+        KeyBinding::new("cmd-c", Copy, context),
+        KeyBinding::new("cmd-x", Cut, context),
+        KeyBinding::new("alt-backspace", BackspaceWord, context),
+        KeyBinding::new("alt-left", WordLeft, context),
+        KeyBinding::new("alt-right", WordRight, context),
+        KeyBinding::new("cmd-left", Home, context),
+        KeyBinding::new("cmd-right", End, context),
+    ]);
 }
 
 pub struct TextInput {

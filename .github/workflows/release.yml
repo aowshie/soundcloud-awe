@@ -114,3 +114,59 @@ jobs:
             gh release create $env:TAG @files --draft --title "SoundCloud ℮ $env:TAG" --notes "SoundCloud $env:TAG"
           }
           if ($LASTEXITCODE -ne 0) { throw 'Uploading the release failed.' }
+
+  macos:
+    # Runs after the Windows job, which checks the tag and uploads the release draft with
+    # latest.json. This job attaches the disk image and adds it to latest.json, signed with the
+    # same key, so the app on macOS offers the update too.
+    needs: windows
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Read release version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "dmg=release/out/SoundCloud_${version}_universal.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Build app and disk image
+        run: release/macos.sh --universal
+
+      - name: Sign disk image
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          npx --yes @tauri-apps/cli@2.13.0 signer sign --app-version "$VERSION" "$DMG"
+          test -s "$DMG.sig"
+
+      - name: Add to release and updater manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          gh release download "$TAG" --pattern latest.json --dir release/out --clobber
+          signature=$(tr -d '\r\n' < "$DMG.sig")
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename "$DMG")"
+          jq --arg signature "$signature" --arg url "$url" \
+            '.platforms["darwin-aarch64"] = {signature: $signature, url: $url}
+             | .platforms["darwin-x86_64"] = {signature: $signature, url: $url}' \
+            release/out/latest.json > release/out/latest.json.new
+          mv release/out/latest.json.new release/out/latest.json
+          gh release upload "$TAG" "$DMG" "$DMG.sig" release/out/latest.json --clobber

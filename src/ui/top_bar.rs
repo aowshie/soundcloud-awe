@@ -45,7 +45,8 @@ pub fn render(
     let controls = window_controls(
         window,
         fades,
-        root.settings.titlebar.window_buttons == crate::settings::Buttons::Macos,
+        cfg!(target_os = "macos")
+            || root.settings.titlebar.window_buttons == crate::settings::Buttons::Macos,
         left,
     );
     let (before, after) = if left {
@@ -62,6 +63,7 @@ pub fn render(
         .flex()
         .items_center()
         .window_control_area(WindowControlArea::Drag)
+        .when(cfg!(target_os = "macos"), move_window)
         .children(before)
         .child(div().flex_none().w(px(root.bar_pads().0)))
         .child(
@@ -555,6 +557,28 @@ fn profile_menu(room: f32, fades: &Fades, cx: &mut Context<Root>) -> impl IntoEl
             ),
     )
     .with_priority(1)
+}
+
+/// AppKit's own titlebar is only 28pt tall, so on macOS the bar moves the window itself, from
+/// presses that land on the bar rather than on a control in it.
+fn move_window(bar: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    thread_local! {
+        static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    bar.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        } else {
+            PRESSED.set(true);
+        }
+    })
+    .on_mouse_up(gpui::MouseButton::Left, |_, _, _| PRESSED.set(false))
+    .on_mouse_up_out(gpui::MouseButton::Left, |_, _, _| PRESSED.set(false))
+    .on_mouse_move(|event, window, _| {
+        if event.dragging() && PRESSED.replace(false) {
+            window.start_window_move();
+        }
+    })
 }
 
 fn round_button(id: &'static str, path: &'static str, fades: &Fades) -> gpui::Stateful<gpui::Div> {

@@ -168,6 +168,15 @@ fn name(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
+/// The first title bar row picks Windows-style window buttons, which rely on Win32 hit-testing
+/// and Segoe glyphs, so macOS leaves it out and always shows its own.
+fn platform_titlebar_rows(mut rows: Vec<AnyElement>) -> Vec<AnyElement> {
+    if cfg!(target_os = "macos") {
+        rows.remove(0);
+    }
+    rows
+}
+
 fn row(icon: &'static str, title: &'static str, control: AnyElement) -> AnyElement {
     div()
         .flex()
@@ -712,7 +721,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
     let titlebar = section(
         Some(tr("Title bar", "Заголовок окна")),
         true,
-        vec![
+        platform_titlebar_rows(vec![
             row(
                 "icons/set_buttons.svg",
                 tr("Window buttons", "Кнопки окна"),
@@ -783,7 +792,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                     |s, v| s.titlebar.search = v,
                 ),
             ),
-        ],
+        ]),
         None,
         root,
         cx,
@@ -1381,6 +1390,9 @@ fn discord_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
 }
 
 const NAV_TOP: f32 = 56.;
+#[cfg(target_os = "macos")]
+const DISPLAY: &str = ".SystemUIFont";
+#[cfg(not(target_os = "macos"))]
 const DISPLAY: &str = "Segoe UI Variable Display";
 const RADIUS: f32 = 8.;
 const MARGIN: f32 = 6.;
