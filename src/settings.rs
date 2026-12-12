@@ -243,33 +243,45 @@ pub fn load() -> Settings {
         .unwrap_or_default()
 }
 
-static PENDING: std::sync::Mutex<Option<Settings>> = std::sync::Mutex::new(None);
-static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub fn save_latest(settings: Settings) {
-    if let Ok(mut pending) = PENDING.lock() {
-        *pending = Some(settings);
-    }
-    let Ok(_writing) = WRITING.lock() else {
-        return;
-    };
-    let latest = PENDING.lock().ok().and_then(|mut pending| pending.take());
-    if let Some(latest) = latest {
-        save(&latest);
+static WRITING: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+pub fn save_latest(settings: Settings) -> impl std::future::Future<Output = ()> + Send {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let revision = NEXT.fetch_add(1, Ordering::Relaxed);
+    async move {
+        let Ok(mut saved) = WRITING.lock() else {
+            return;
+        };
+        if *saved >= revision {
+            return;
+        }
+        *saved = revision;
+        let result = path()
+            .ok_or_else(|| std::io::Error::other("Missing settings path"))
+            .and_then(|path| save(&path, &settings));
+        drop(saved);
+        if result.is_err() {
+            crate::native::warn(
+                "Could not save settings.",
+                "Не удалось сохранить настройки.",
+            );
+        }
     }
 }
 
-pub fn save(settings: &Settings) {
-    let Some(path) = path() else {
-        return;
+fn save(path: &std::path::Path, settings: &Settings) -> std::io::Result<()> {
+    let data = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
     };
-    let mut value = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    let mut value = data
+        .as_deref()
+        .map(serde_json::from_slice::<serde_json::Value>)
+        .transpose()?
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
-    let Ok(serde_json::Value::Object(ours)) = serde_json::to_value(settings) else {
-        return;
+    let serde_json::Value::Object(ours) = serde_json::to_value(settings)? else {
+        return Err(std::io::Error::other("Invalid settings"));
     };
     for (key, field) in ours {
         match (value.get_mut(&key), field) {
@@ -282,9 +294,23 @@ pub fn save(settings: &Settings) {
         }
     }
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)?;
     }
-    if let Ok(text) = serde_json::to_string_pretty(&value) {
-        let _ = std::fs::write(path, text);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&value)?)?;
+    std::fs::rename(tmp, path)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replace_preserves_unknown_fields() {
+        let path = std::env::temp_dir().join(format!("scawe-settings-{}.json", std::process::id()));
+        std::fs::write(&path, br#"{"general":{"future":1}}"#).unwrap();
+        save(&path, &Settings::default()).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["general"]["future"], 1);
+        std::fs::remove_file(path).unwrap();
     }
 }

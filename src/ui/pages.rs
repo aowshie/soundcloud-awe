@@ -1,12 +1,12 @@
 use gpui::{ClickEvent, Context, FontWeight, SharedString, div, prelude::*, px, svg};
 
 use super::feed::{self, compact, link_text};
+use super::peek::Peekable;
 use super::player::button;
 use super::{
     HERO, List, Page, People, Root, Scope, ago, artwork, duration, glass, heading, side, skeleton,
 };
 use crate::api::{CommentEntry, CommentSort, Item, Profile, Tab};
-use super::peek::Peekable;
 use crate::theme;
 
 const ART: f32 = 168.;
@@ -400,9 +400,11 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         None,
                         root,
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.edit_track(track_id, window, cx)
-                    })),
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.edit_track(track_id, window, cx)
+                        },
+                    )),
                 )
             },
         );
@@ -787,7 +789,9 @@ fn likers_line(
                 .border_color(theme::mix(theme::stroke(), theme::fg_3(), hover))
                 .opacity(root.fades.dim("likers-avatar"))
                 .peek(id, "likers-avatar", root, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)),
+                )
                 .child(artwork(root.image(first.avatar.as_ref(), 22.), 22., 11.))
         })
         .child(link_text(
@@ -893,7 +897,13 @@ fn big_play(
                 this.play_list(list, 0, cx);
             }
         }))
-        .child(super::cover::glyph(playing, current && root.buffering(), 24., theme::bg(), press))
+        .child(super::cover::glyph(
+            playing,
+            current && root.buffering(),
+            24.,
+            theme::bg(),
+            press,
+        ))
 }
 
 fn comment_row(
@@ -1478,11 +1488,27 @@ pub fn search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     if view.loading {
         return body.child(loading());
     }
+    if view.failed_sections > 0 {
+        body = body.child(
+            div()
+                .id("retry-search")
+                .cursor_pointer()
+                .text_color(theme::fg_2())
+                .child(format!(
+                    "{} · {}",
+                    crate::i18n::tr("Could not reach SoundCloud"),
+                    crate::i18n::tr("Try again")
+                ))
+                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.refresh_page(cx))),
+        );
+    }
     let found = &view.found;
     let [people_total, tracks_total, albums_total, playlists_total] = found.totals;
     let parts: Vec<String> = [
         total(
-            playlists_total.map(|value| value + albums_total.unwrap_or(0)),
+            playlists_total
+                .or(albums_total)
+                .map(|_| playlists_total.unwrap_or(0) + albums_total.unwrap_or(0)),
             crate::i18n::tr("playlists"),
         ),
         total(tracks_total, crate::i18n::tr("tracks")),
@@ -1492,6 +1518,12 @@ pub fn search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     .flatten()
     .collect();
     if parts.is_empty() {
+        if view.pending > 0 {
+            return body.child(loading());
+        }
+        if view.failed_sections > 0 {
+            return body;
+        }
         return body.child(
             div()
                 .text_color(theme::fg_3())
@@ -1532,6 +1564,9 @@ pub fn search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             Scope::Playlists => crate::i18n::tr("Playlists"),
             _ => crate::i18n::tr("Tracks"),
         };
+        if items.is_empty() && view.pending > 0 {
+            return body.child(loading());
+        }
         if items.is_empty() {
             body = body.child(
                 div()
@@ -2113,14 +2148,16 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                                     .text_color(theme::fg_2())
                                     .child(format!("{} — {}", track.subtitle, track.title)),
                             )
-                            .child(div().h(px(WAVE)).flex().flex_col().child(feed::wave(
-                                "playlist-hero",
-                                List::Playlist,
-                                *index,
-                                root,
-                                track,
-                                cx,
-                            )))
+                            .child(
+                                div().h(px(WAVE)).flex().flex_col().child(feed::wave(
+                                    "playlist-hero",
+                                    List::Playlist,
+                                    *index,
+                                    root,
+                                    track,
+                                    cx,
+                                )),
+                            )
                         }),
                 )
                 .child(counter),
@@ -2230,7 +2267,12 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                                     .flex()
                                     .items_center()
                                     .gap(px(5.))
-                                    .child(svg().path("icons/user.svg").size(px(12.)).text_color(theme::fg_3()))
+                                    .child(
+                                        svg()
+                                            .path("icons/user.svg")
+                                            .size(px(12.))
+                                            .text_color(theme::fg_3()),
+                                    )
                                     .child(feed::compact(count))
                             }))
                             .children(owner.tracks.map(|count| {
@@ -2238,7 +2280,12 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                                     .flex()
                                     .items_center()
                                     .gap(px(5.))
-                                    .child(svg().path("icons/tracks.svg").size(px(12.)).text_color(theme::fg_3()))
+                                    .child(
+                                        svg()
+                                            .path("icons/tracks.svg")
+                                            .size(px(12.))
+                                            .text_color(theme::fg_3()),
+                                    )
                                     .child(feed::compact(count))
                             })),
                     ),

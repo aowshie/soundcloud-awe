@@ -47,8 +47,23 @@ struct Spec {
     hint: &'static str,
 }
 
-const fn f(tab: usize, row: u8, id: &'static str, key: &'static str, label: &'static str, kind: Kind) -> Spec {
-    Spec { tab, row, id, key, label, kind, hint: "" }
+const fn f(
+    tab: usize,
+    row: u8,
+    id: &'static str,
+    key: &'static str,
+    label: &'static str,
+    kind: Kind,
+) -> Spec {
+    Spec {
+        tab,
+        row,
+        id,
+        key,
+        label,
+        kind,
+        hint: "",
+    }
 }
 
 const fn fh(
@@ -60,16 +75,40 @@ const fn fh(
     kind: Kind,
     hint: &'static str,
 ) -> Spec {
-    Spec { tab, row, id, key, label, kind, hint }
+    Spec {
+        tab,
+        row,
+        id,
+        key,
+        label,
+        kind,
+        hint,
+    }
 }
 
 const PRIVACY_TRACK: &[(&str, &str, &str)] = &[
-    ("public", "Public", "Anyone will be able to listen to this track."),
-    ("private", "Private", "Only you and people you share a secret link with can listen."),
+    (
+        "public",
+        "Public",
+        "Anyone will be able to listen to this track.",
+    ),
+    (
+        "private",
+        "Private",
+        "Only you and people you share a secret link with can listen.",
+    ),
 ];
 const PRIVACY_SET: &[(&str, &str, &str)] = &[
-    ("public", "Public", "Anyone will be able to listen to this playlist."),
-    ("private", "Private", "Only you and people you share a secret link with can listen."),
+    (
+        "public",
+        "Public",
+        "Anyone will be able to listen to this playlist.",
+    ),
+    (
+        "private",
+        "Private",
+        "Only you and people you share a secret link with can listen.",
+    ),
 ];
 const SET_TYPE: &[(&str, &str)] = &[
     ("", "Playlist"),
@@ -89,48 +128,307 @@ const TRACK_TABS: &[&str] = &["Basic info", "Metadata", "Permissions", "Advanced
 
 const PLAYLIST: &[Spec] = &[
     f(0, 0, "ed-p-title", "title", "Title", Kind::Text(100)),
-    f(0, 1, "ed-p-permalink", "permalink", "Permalink", Kind::Text(255)),
-    f(0, 2, "ed-p-type", "set_type", "Playlist type", Kind::Choice(SET_TYPE)),
-    f(0, 3, "ed-p-date", "release_date", "Release date", Kind::Date),
+    f(
+        0,
+        1,
+        "ed-p-permalink",
+        "permalink",
+        "Permalink",
+        Kind::Text(255),
+    ),
+    f(
+        0,
+        2,
+        "ed-p-type",
+        "set_type",
+        "Playlist type",
+        Kind::Choice(SET_TYPE),
+    ),
+    f(
+        0,
+        3,
+        "ed-p-date",
+        "release_date",
+        "Release date",
+        Kind::Date,
+    ),
     f(0, 3, "ed-p-genre", "genre", "Genre", Kind::Text(50)),
-    f(0, 4, "ed-p-tags", "tag_list", "Additional tags", Kind::Text(500)),
-    f(0, 5, "ed-p-desc", "description", "Description", Kind::Long(4000)),
-    f(0, 6, "ed-p-sharing", "sharing", "Privacy", Kind::Radio(PRIVACY_SET)),
-    f(2, 0, "ed-p-buy", "purchase_url", "Buy-link", Kind::Text(255)),
-    f(2, 1, "ed-p-buy-title", "purchase_title", "Buy-link title", Kind::Text(30)),
-    f(2, 1, "ed-p-label", "label_name", "Record label", Kind::Text(100)),
-    f(2, 2, "ed-p-license", "license", "License", Kind::Radio(LICENSE)),
+    f(
+        0,
+        4,
+        "ed-p-tags",
+        "tag_list",
+        "Additional tags",
+        Kind::Text(500),
+    ),
+    f(
+        0,
+        5,
+        "ed-p-desc",
+        "description",
+        "Description",
+        Kind::Long(4000),
+    ),
+    f(
+        0,
+        6,
+        "ed-p-sharing",
+        "sharing",
+        "Privacy",
+        Kind::Radio(PRIVACY_SET),
+    ),
+    f(
+        2,
+        0,
+        "ed-p-buy",
+        "purchase_url",
+        "Buy-link",
+        Kind::Text(255),
+    ),
+    f(
+        2,
+        1,
+        "ed-p-buy-title",
+        "purchase_title",
+        "Buy-link title",
+        Kind::Text(30),
+    ),
+    f(
+        2,
+        1,
+        "ed-p-label",
+        "label_name",
+        "Record label",
+        Kind::Text(100),
+    ),
+    f(
+        2,
+        2,
+        "ed-p-license",
+        "license",
+        "License",
+        Kind::Radio(LICENSE),
+    ),
 ];
 
 const TRACK: &[Spec] = &[
     f(0, 0, "ed-t-title", "title", "Title", Kind::Text(100)),
-    f(0, 1, "ed-t-permalink", "permalink", "Permalink", Kind::Text(255)),
+    f(
+        0,
+        1,
+        "ed-t-permalink",
+        "permalink",
+        "Permalink",
+        Kind::Text(255),
+    ),
     f(0, 2, "ed-t-genre", "genre", "Genre", Kind::Text(50)),
-    f(0, 3, "ed-t-tags", "tag_list", "Additional tags", Kind::Text(500)),
-    f(0, 4, "ed-t-desc", "description", "Description", Kind::Long(4000)),
-    fh(0, 5, "ed-t-caption", "caption", "Caption", Kind::Long(140), "Editing the caption doesn't post the track again."),
-    f(0, 6, "ed-t-sharing", "sharing", "Privacy", Kind::Radio(PRIVACY_TRACK)),
-    f(1, 0, "ed-t-music", "publisher_metadata.contains_music", "Contains music", Kind::YesNo),
-    f(1, 0, "ed-t-artist", "publisher_metadata.artist", "Artist", Kind::Text(255)),
-    f(1, 0, "ed-t-publisher", "publisher_metadata.publisher", "Publisher", Kind::Text(255)),
-    f(1, 1, "ed-t-isrc", "publisher_metadata.isrc", "ISRC", Kind::Text(15)),
-    f(1, 1, "ed-t-writer", "publisher_metadata.writer_composer", "Composer", Kind::Text(255)),
-    f(1, 1, "ed-t-release", "publisher_metadata.release_title", "Release title", Kind::Text(255)),
-    f(1, 2, "ed-t-buy", "purchase_url", "Buy-link", Kind::Text(255)),
-    f(1, 3, "ed-t-album", "publisher_metadata.album_title", "Album title", Kind::Text(255)),
-    f(1, 3, "ed-t-label", "label_name", "Record label", Kind::Text(100)),
-    f(1, 3, "ed-t-date", "release_date", "Release date", Kind::Date),
-    f(1, 4, "ed-t-upc", "publisher_metadata.upc_or_ean", "Barcode", Kind::Text(14)),
-    f(1, 4, "ed-t-iswc", "publisher_metadata.iswc", "ISWC", Kind::Text(15)),
-    f(1, 5, "ed-t-pline", "publisher_metadata.p_line", "P line", Kind::Text(255)),
-    f(1, 5, "ed-t-explicit", "publisher_metadata.explicit", "Contains explicit content", Kind::YesNo),
-    f(1, 6, "ed-t-license", "license", "License", Kind::Radio(LICENSE)),
-    fh(2, 0, "ed-t-download", "downloadable", "Enable direct downloads", Kind::Check, "This track will be available for direct download in the original format it was uploaded."),
-    fh(2, 0, "ed-t-offline", "restrictions", "Offline listening", Kind::Offline, "This track can be played on devices without an internet connection."),
-    fh(2, 0, "ed-t-feeds", "feedable", "Include in RSS feed", Kind::Check, "This track will be included in your RSS feed if it is public."),
-    fh(2, 1, "ed-t-embed", "embeddable", "Display embed code", Kind::Check, "This track's embedded-player code will be displayed publicly."),
-    fh(2, 1, "ed-t-apps", "api_streamable", "Enable app playback", Kind::Check, "This track will be playable outside of SoundCloud and its apps."),
-    fh(3, 0, "ed-t-snippet", "snippet_presets", "Track preview", Kind::Snippet, "Select the 20 second excerpt of your track that you'd like to use as your track preview for artist shortcuts."),
+    f(
+        0,
+        3,
+        "ed-t-tags",
+        "tag_list",
+        "Additional tags",
+        Kind::Text(500),
+    ),
+    f(
+        0,
+        4,
+        "ed-t-desc",
+        "description",
+        "Description",
+        Kind::Long(4000),
+    ),
+    fh(
+        0,
+        5,
+        "ed-t-caption",
+        "caption",
+        "Caption",
+        Kind::Long(140),
+        "Editing the caption doesn't post the track again.",
+    ),
+    f(
+        0,
+        6,
+        "ed-t-sharing",
+        "sharing",
+        "Privacy",
+        Kind::Radio(PRIVACY_TRACK),
+    ),
+    f(
+        1,
+        0,
+        "ed-t-music",
+        "publisher_metadata.contains_music",
+        "Contains music",
+        Kind::YesNo,
+    ),
+    f(
+        1,
+        0,
+        "ed-t-artist",
+        "publisher_metadata.artist",
+        "Artist",
+        Kind::Text(255),
+    ),
+    f(
+        1,
+        0,
+        "ed-t-publisher",
+        "publisher_metadata.publisher",
+        "Publisher",
+        Kind::Text(255),
+    ),
+    f(
+        1,
+        1,
+        "ed-t-isrc",
+        "publisher_metadata.isrc",
+        "ISRC",
+        Kind::Text(15),
+    ),
+    f(
+        1,
+        1,
+        "ed-t-writer",
+        "publisher_metadata.writer_composer",
+        "Composer",
+        Kind::Text(255),
+    ),
+    f(
+        1,
+        1,
+        "ed-t-release",
+        "publisher_metadata.release_title",
+        "Release title",
+        Kind::Text(255),
+    ),
+    f(
+        1,
+        2,
+        "ed-t-buy",
+        "purchase_url",
+        "Buy-link",
+        Kind::Text(255),
+    ),
+    f(
+        1,
+        3,
+        "ed-t-album",
+        "publisher_metadata.album_title",
+        "Album title",
+        Kind::Text(255),
+    ),
+    f(
+        1,
+        3,
+        "ed-t-label",
+        "label_name",
+        "Record label",
+        Kind::Text(100),
+    ),
+    f(
+        1,
+        3,
+        "ed-t-date",
+        "release_date",
+        "Release date",
+        Kind::Date,
+    ),
+    f(
+        1,
+        4,
+        "ed-t-upc",
+        "publisher_metadata.upc_or_ean",
+        "Barcode",
+        Kind::Text(14),
+    ),
+    f(
+        1,
+        4,
+        "ed-t-iswc",
+        "publisher_metadata.iswc",
+        "ISWC",
+        Kind::Text(15),
+    ),
+    f(
+        1,
+        5,
+        "ed-t-pline",
+        "publisher_metadata.p_line",
+        "P line",
+        Kind::Text(255),
+    ),
+    f(
+        1,
+        5,
+        "ed-t-explicit",
+        "publisher_metadata.explicit",
+        "Contains explicit content",
+        Kind::YesNo,
+    ),
+    f(
+        1,
+        6,
+        "ed-t-license",
+        "license",
+        "License",
+        Kind::Radio(LICENSE),
+    ),
+    fh(
+        2,
+        0,
+        "ed-t-download",
+        "downloadable",
+        "Enable direct downloads",
+        Kind::Check,
+        "This track will be available for direct download in the original format it was uploaded.",
+    ),
+    fh(
+        2,
+        0,
+        "ed-t-offline",
+        "restrictions",
+        "Offline listening",
+        Kind::Offline,
+        "This track can be played on devices without an internet connection.",
+    ),
+    fh(
+        2,
+        0,
+        "ed-t-feeds",
+        "feedable",
+        "Include in RSS feed",
+        Kind::Check,
+        "This track will be included in your RSS feed if it is public.",
+    ),
+    fh(
+        2,
+        1,
+        "ed-t-embed",
+        "embeddable",
+        "Display embed code",
+        Kind::Check,
+        "This track's embedded-player code will be displayed publicly.",
+    ),
+    fh(
+        2,
+        1,
+        "ed-t-apps",
+        "api_streamable",
+        "Enable app playback",
+        Kind::Check,
+        "This track will be playable outside of SoundCloud and its apps.",
+    ),
+    fh(
+        3,
+        0,
+        "ed-t-snippet",
+        "snippet_presets",
+        "Track preview",
+        Kind::Snippet,
+        "Select the 20 second excerpt of your track that you'd like to use as your track preview for artist shortcuts.",
+    ),
 ];
 
 enum Slot {
@@ -170,7 +468,11 @@ impl Editor {
     }
 
     fn tabs(&self) -> &'static [&'static str] {
-        if self.playlist { PLAYLIST_TABS } else { TRACK_TABS }
+        if self.playlist {
+            PLAYLIST_TABS
+        } else {
+            TRACK_TABS
+        }
     }
 }
 
@@ -214,7 +516,8 @@ fn track_titles(raw: &Value) -> Vec<(u64, String)> {
                 .take(TRACKS_MAX)
                 .filter_map(|track| {
                     let id = track["id"].as_u64()?;
-                    let title = match (track["user"]["username"].as_str(), track["title"].as_str()) {
+                    let title = match (track["user"]["username"].as_str(), track["title"].as_str())
+                    {
                         (Some(user), Some(title)) => format!("{user} — {title}"),
                         (None, Some(title)) => title.to_owned(),
                         _ => format!("#{id}"),
@@ -273,13 +576,19 @@ impl Root {
             .glide("entity-editor", 1., Duration::from_millis(240), 0.);
         cx.notify();
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let raw = cx
                 .background_executor()
                 .spawn(async move { session.raw_entity(playlist, id) })
                 .await;
-            this.update(cx, |this, cx| this.fill_editor(playlist, id, raw.ok(), cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                this.fill_editor(playlist, id, raw.ok(), cx)
+            })
+            .ok();
         })
         .detach();
     }
@@ -334,7 +643,11 @@ impl Root {
                 }
                 Kind::Radio(options) => {
                     let text = as_text(value);
-                    let text = if text.is_empty() { options[0].0.to_owned() } else { text };
+                    let text = if text.is_empty() {
+                        options[0].0.to_owned()
+                    } else {
+                        text
+                    };
                     original.push(Value::String(text.clone()));
                     Slot::Choice(text)
                 }
@@ -349,9 +662,10 @@ impl Root {
                     Slot::Choice(if on { "yes" } else { "no" }.to_owned())
                 }
                 Kind::Offline => {
-                    let on = !value
-                        .and_then(Value::as_array)
-                        .is_some_and(|list| list.iter().any(|item| item.as_str() == Some("no_offline_sync")));
+                    let on = !value.and_then(Value::as_array).is_some_and(|list| {
+                        list.iter()
+                            .any(|item| item.as_str() == Some("no_offline_sync"))
+                    });
                     original.push(Value::Bool(on));
                     Slot::Toggle(on)
                 }
@@ -359,14 +673,19 @@ impl Root {
                     let duration = raw["duration"].as_u64().unwrap_or(0);
                     let start = value
                         .and_then(|preset| preset["start_seconds"].as_u64())
-                        .unwrap_or(if duration < 90_000 { 0 } else { 50 }) as u32;
+                        .unwrap_or(if duration < 90_000 { 0 } else { 50 })
+                        as u32;
                     original.push(Value::from(start));
                     Slot::Snippet(start)
                 }
             };
             slots.push(slot);
         }
-        let tracks = if playlist { track_titles(&raw) } else { Vec::new() };
+        let tracks = if playlist {
+            track_titles(&raw)
+        } else {
+            Vec::new()
+        };
         let artwork = raw["artwork_url"]
             .as_str()
             .filter(|url| url.starts_with("https://"))
@@ -374,7 +693,10 @@ impl Root {
         if let Some(url) = artwork.clone() {
             self.request_images(vec![url], cx);
         }
-        if let Some(url) = raw["waveform_url"].as_str().filter(|url| url.starts_with("https://")) {
+        if let Some(url) = raw["waveform_url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://"))
+        {
             self.request_waves(vec![url.to_owned()], cx);
         }
         let Some(editor) = self.entity_editor.as_mut().filter(|e| e.id == id) else {
@@ -386,12 +708,20 @@ impl Root {
         editor.original = original;
         editor.present = present;
         editor.artwork = artwork;
-        editor.publisher = raw["publisher_metadata"].as_object().cloned().unwrap_or_default();
+        editor.publisher = raw["publisher_metadata"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
         editor.restrictions = raw["restrictions"].as_array().cloned().unwrap_or_default();
         editor.duration_ms = raw["duration"].as_u64().unwrap_or(0);
         editor.prefix = raw["user"]["permalink"]
             .as_str()
-            .map(|name| format!("soundcloud.com/{}/", name.chars().take(60).collect::<String>()))
+            .map(|name| {
+                format!(
+                    "soundcloud.com/{}/",
+                    name.chars().take(60).collect::<String>()
+                )
+            })
             .unwrap_or_default();
         editor.waveform = raw["waveform_url"]
             .as_str()
@@ -410,6 +740,7 @@ impl Root {
             return;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -417,6 +748,9 @@ impl Root {
                 .await;
             if let Ok(detail) = found {
                 this.update(cx, |this, cx| {
+                    if !this.same_session(&origin) {
+                        return;
+                    }
                     this.start_ratio = Some(ratio.clamp(0., 1.));
                     this.play(&[detail.item], 0, cx);
                     this.start_ratio = None;
@@ -436,6 +770,11 @@ impl Root {
     }
 
     fn pick_entity_image(&mut self, cx: &mut Context<Self>) {
+        let origin = self.session.clone();
+        let target = self
+            .entity_editor
+            .as_ref()
+            .map(|editor| (editor.id, editor.playlist));
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -454,7 +793,14 @@ impl Root {
                 .spawn(async move { prepare_image(path) })
                 .await;
             this.update(cx, |this, cx| {
-                if let Some(editor) = this.entity_editor.as_mut() {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                if let Some(editor) = this
+                    .entity_editor
+                    .as_mut()
+                    .filter(|editor| Some((editor.id, editor.playlist)) == target)
+                {
                     match prepared {
                         Some(image) => editor.image = Some(image),
                         None => editor.failed = true,
@@ -505,7 +851,9 @@ impl Root {
                     let text = input.read(cx).text().trim().replace(BREAK, "\n");
                     Value::String(text)
                 }
-                Slot::Choice(text) if matches!(spec.kind, Kind::YesNo) => Value::Bool(text == "yes"),
+                Slot::Choice(text) if matches!(spec.kind, Kind::YesNo) => {
+                    Value::Bool(text == "yes")
+                }
                 Slot::Choice(text) => Value::String(text.clone()),
                 Slot::Toggle(on) => Value::Bool(*on),
                 Slot::Snippet(start) => Value::from(*start),
@@ -523,7 +871,9 @@ impl Root {
                     _ if spec.key == "permalink" => valid_permalink(text),
                     _ if spec.key == "title" => !text.is_empty(),
                     _ if spec.key == "purchase_url" => {
-                        text.is_empty() || text.starts_with("https://") || text.starts_with("http://")
+                        text.is_empty()
+                            || text.starts_with("https://")
+                            || text.starts_with("http://")
                     }
                     _ => true,
                 };
@@ -571,6 +921,9 @@ impl Root {
         if editor.playlist && ids != editor.original_tracks {
             fields.insert("tracks".into(), serde_json::json!(ids));
         }
+        let expected = fields
+            .contains_key("tracks")
+            .then(|| editor.original_tracks.clone());
         let playlist = editor.playlist;
         let id = editor.id;
         let image = editor.image.as_ref().map(|(encoded, _)| encoded.clone());
@@ -580,7 +933,11 @@ impl Root {
         if !valid {
             editor.failed = true;
             editor.error = invalid.map(|label| {
-                format!("{}: {}", crate::i18n::tr("Check the field"), crate::i18n::tr(label))
+                format!(
+                    "{}: {}",
+                    crate::i18n::tr("Check the field"),
+                    crate::i18n::tr(label)
+                )
             });
             cx.notify();
             return;
@@ -590,12 +947,20 @@ impl Root {
             cx.notify();
             return;
         }
+        if playlist && !self.playlist_writes.insert(id) {
+            editor.failed = true;
+            cx.notify();
+            return;
+        }
         editor.saving = true;
         editor.failed = false;
         editor.error = None;
         cx.notify();
         let parent = window.bounds();
         let finish = move |this: &mut Root, ok: bool, cx: &mut Context<Root>| {
+            if playlist {
+                this.playlist_writes.remove(&id);
+            }
             if ok {
                 this.entity_editor = None;
                 this.after_entity_saved(playlist, id, cx);
@@ -625,7 +990,14 @@ impl Root {
         } else {
             let body = Value::Object(fields);
             self.perform(
-                move |session| session.update_action(playlist, id, body),
+                move |session| {
+                    if let Some(expected) = expected
+                        && session.playlist_track_ids(id)? != expected
+                    {
+                        return Err(crate::api::ApiError::Format);
+                    }
+                    session.update_action(playlist, id, body)
+                },
                 parent,
                 cx,
                 upload,
@@ -636,7 +1008,8 @@ impl Root {
     fn after_entity_saved(&mut self, playlist: bool, id: u64, cx: &mut Context<Self>) {
         self.own_playlists = None;
         if playlist {
-            self.fetched.retain(|page, _| !matches!(page, Page::Playlist(_)));
+            self.fetched
+                .retain(|page, _| !matches!(page, Page::Playlist(_)));
             let key = self.playlist_page(&format!("soundcloud:playlists:{id}"));
             if self.page == key
                 && let Page::Playlist(key) = key
@@ -660,10 +1033,18 @@ fn prepare_image(path: PathBuf) -> Option<(String, Arc<RenderImage>)> {
     let png = thumb::avatar_png(&bytes)?;
     let shown = thumb::decode(&png)?;
     let preview = thumb::preview(&shown, IMAGE as u32 * 2);
-    Some((base64::engine::general_purpose::STANDARD.encode(png), preview))
+    Some((
+        base64::engine::general_purpose::STANDARD.encode(png),
+        preview,
+    ))
 }
 
-fn text_input(label: &'static str, text: &str, limit: usize, cx: &mut Context<Root>) -> Entity<TextInput> {
+fn text_input(
+    label: &'static str,
+    text: &str,
+    limit: usize,
+    cx: &mut Context<Root>,
+) -> Entity<TextInput> {
     let text = text.to_owned();
     cx.new(|cx| {
         let mut input = TextInput::new(crate::i18n::tr(label), limit, cx);
@@ -671,7 +1052,6 @@ fn text_input(label: &'static str, text: &str, limit: usize, cx: &mut Context<Ro
         input
     })
 }
-
 
 fn small_button(
     id: SharedString,
@@ -769,7 +1149,9 @@ fn segmented(
                 })
                 .text_color(if chosen { theme::bg() } else { theme::fg_2() })
                 .on_hover(root.fades.hover(id))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| set_choice(this, index, value, cx)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    set_choice(this, index, value, cx)
+                }))
                 .child(crate::i18n::tr(name))
         }))
         .into_any_element()
@@ -791,14 +1173,34 @@ fn mark(round: bool, on: bool, hover: f32) -> impl IntoElement {
         } else {
             theme::mix(theme::fg_3(), theme::fg_2(), hover)
         })
-        .bg(if on && !round { theme::fg() } else { theme::clear() })
-        .when(on && round, |el| el.child(div().size(px(8.)).rounded_full().bg(theme::fg())))
+        .bg(if on && !round {
+            theme::fg()
+        } else {
+            theme::clear()
+        })
+        .when(on && round, |el| {
+            el.child(div().size(px(8.)).rounded_full().bg(theme::fg()))
+        })
         .when(on && !round, |el| {
-            el.child(div().w(px(8.)).h(px(4.)).border_l_2().border_b_2().border_color(theme::bg()).mb(px(2.)))
+            el.child(
+                div()
+                    .w(px(8.))
+                    .h(px(4.))
+                    .border_l_2()
+                    .border_b_2()
+                    .border_color(theme::bg())
+                    .mb(px(2.)),
+            )
         })
 }
 
-fn snippet(index: usize, start: u32, editor: &Editor, root: &Root, cx: &mut Context<Root>) -> AnyElement {
+fn snippet(
+    index: usize,
+    start: u32,
+    editor: &Editor,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> AnyElement {
     const HEIGHT: f32 = 72.;
     let total = (editor.duration_ms / 1000).max(1) as f32;
     let width = (SNIPPET as f32 / total).min(1.);
@@ -845,7 +1247,10 @@ fn snippet(index: usize, start: u32, editor: &Editor, root: &Root, cx: &mut Cont
                 let tall = sample * height;
                 window.paint_quad(gpui::fill(
                     Bounds::new(
-                        gpui::point(area.origin.x + px(bar as f32 * step), area.origin.y + px(height - tall)),
+                        gpui::point(
+                            area.origin.x + px(bar as f32 * step),
+                            area.origin.y + px(height - tall),
+                        ),
                         gpui::size(px((step - 1.).max(1.)), px(tall)),
                     ),
                     if inside { theme::fg() } else { theme::fg_3() },
@@ -962,7 +1367,8 @@ fn field_row(
 ) -> AnyElement {
     match (slot, spec.kind) {
         (Slot::Text(input), _) => {
-            let prefix = (spec.key == "permalink" && !editor.prefix.is_empty()).then(|| editor.prefix.clone());
+            let prefix = (spec.key == "permalink" && !editor.prefix.is_empty())
+                .then(|| editor.prefix.clone());
             let long = matches!(spec.kind, Kind::Long(_));
             div()
                 .flex()
@@ -1003,7 +1409,14 @@ fn field_row(
             .flex_col()
             .gap(px(6.))
             .child(caption(spec))
-            .child(segmented(index, spec, &[("yes", "Yes"), ("no", "No")], active, root, cx))
+            .child(segmented(
+                index,
+                spec,
+                &[("yes", "Yes"), ("no", "No")],
+                active,
+                root,
+                cx,
+            ))
             .into_any_element(),
         (Slot::Choice(active), Kind::Radio(options)) => div()
             .flex()
@@ -1083,7 +1496,11 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     let amount = root.fades.value_or("entity-editor", 1.).clamp(0., 1.);
     let tabs = editor.tabs();
     let specs = editor.specs();
-    let title = if editor.playlist { "Edit playlist" } else { "Edit track" };
+    let title = if editor.playlist {
+        "Edit playlist"
+    } else {
+        "Edit track"
+    };
     let tab_row = div()
         .flex()
         .gap(px(20.))
@@ -1162,25 +1579,42 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 )
                 .when(index > 0, |el| {
                     el.child(
-                        small_button(format!("ed-up-{index}").into(), "icons/chevron_right.svg", -std::f32::consts::FRAC_PI_2, root)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        small_button(
+                            format!("ed-up-{index}").into(),
+                            "icons/chevron_right.svg",
+                            -std::f32::consts::FRAC_PI_2,
+                            root,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
                                 this.move_entity_track(index, -1, cx)
-                            })),
+                            },
+                        )),
                     )
                 })
                 .when(index < last, |el| {
                     el.child(
-                        small_button(format!("ed-down-{index}").into(), "icons/chevron_right.svg", std::f32::consts::FRAC_PI_2, root)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.move_entity_track(index, 1, cx)
-                            })),
+                        small_button(
+                            format!("ed-down-{index}").into(),
+                            "icons/chevron_right.svg",
+                            std::f32::consts::FRAC_PI_2,
+                            root,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| this.move_entity_track(index, 1, cx),
+                        )),
                     )
                 })
                 .child(
-                    small_button(format!("ed-remove-{index}").into(), "icons/trash.svg", 0., root)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.remove_entity_track(index, cx)
-                        })),
+                    small_button(
+                        format!("ed-remove-{index}").into(),
+                        "icons/trash.svg",
+                        0.,
+                        root,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.remove_entity_track(index, cx),
+                    )),
                 )
         }));
     } else {
@@ -1199,13 +1633,19 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             }
         }
         let rows = groups.into_iter().map(|(_, cells)| {
-            div()
-                .flex()
-                .items_start()
-                .gap(px(12.))
-                .children(cells.into_iter().map(|cell| div().flex_1().min_w_0().child(cell)))
+            div().flex().items_start().gap(px(12.)).children(
+                cells
+                    .into_iter()
+                    .map(|cell| div().flex_1().min_w_0().child(cell)),
+            )
         });
-        let fields = div().flex_1().min_w_0().flex().flex_col().gap(px(16.)).children(rows);
+        let fields = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .children(rows);
         if editor.tab == 0 {
             let shown = editor
                 .image
@@ -1249,7 +1689,12 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.pick_entity_image(cx)
                                     }))
-                                    .child(svg().path("icons/image.svg").size(px(14.)).text_color(theme::fg_2()))
+                                    .child(
+                                        svg()
+                                            .path("icons/image.svg")
+                                            .size(px(14.))
+                                            .text_color(theme::fg_2()),
+                                    )
                                     .child(crate::i18n::tr("Replace image")),
                             ),
                     )
@@ -1310,12 +1755,9 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                         .text_size(px(12.5))
                         .text_color(theme::fg_3())
                         .when(editor.failed, |el| {
-                            el.child(
-                                editor
-                                    .error
-                                    .clone()
-                                    .unwrap_or_else(|| crate::i18n::tr("Couldn't save changes.").to_owned()),
-                            )
+                            el.child(editor.error.clone().unwrap_or_else(|| {
+                                crate::i18n::tr("Couldn't save changes.").to_owned()
+                            }))
                         })
                         .when(saving, |el| el.child(crate::i18n::tr("Saving..."))),
                 )
@@ -1332,9 +1774,9 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                         .text_size(px(13.))
                         .child(glass(18., root.fades.value("ed-cancel")))
                         .on_hover(root.fades.hover("ed-cancel"))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.close_entity_editor(cx)
-                        }))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.close_entity_editor(cx)),
+                        )
                         .child(crate::i18n::tr("Cancel")),
                 )
                 .child(
@@ -1350,7 +1792,11 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                         .text_size(px(13.))
                         .bg(theme::accent())
                         .text_color(theme::on_accent())
-                        .opacity(if saving || editor.loading { 0.5 } else { 0.9 + 0.1 * save_hover })
+                        .opacity(if saving || editor.loading {
+                            0.5
+                        } else {
+                            0.9 + 0.1 * save_hover
+                        })
                         .on_hover(root.fades.hover("ed-save"))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.save_entity(window, cx)

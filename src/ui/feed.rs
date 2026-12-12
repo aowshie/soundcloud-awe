@@ -413,34 +413,34 @@ pub fn link_text(
         .relative()
         .children(anchor.map(|(_, probe)| probe))
         .child(
-        root.fades
-            .pressable(div().id(key.clone()), &key)
-            .opacity(root.fades.dim(&key))
-            .min_w_0()
-            .truncate()
-            .text_size(px(size))
-            .line_height(px(line))
-            .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
-            .text_color(theme::mix(color, theme::fg(), hover * 0.6))
-            .when_some(target, |el, page| {
-                let fade = root.fades.hover(key);
-                let el = match page {
-                    Page::User(user) => el.on_hover(super::peek::hover(
-                        user,
-                        bounds.clone().unwrap_or_default(),
-                        fade,
-                        cx,
-                    )),
-                    _ => el.on_hover(fade),
-                };
-                el.cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.open(page, cx)
-                    }))
-            })
-            .child(text),
-    )
+            root.fades
+                .pressable(div().id(key.clone()), &key)
+                .opacity(root.fades.dim(&key))
+                .min_w_0()
+                .truncate()
+                .text_size(px(size))
+                .line_height(px(line))
+                .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .text_color(theme::mix(color, theme::fg(), hover * 0.6))
+                .when_some(target, |el, page| {
+                    let fade = root.fades.hover(key);
+                    let el = match page {
+                        Page::User(user) => el.on_hover(super::peek::hover(
+                            user,
+                            bounds.clone().unwrap_or_default(),
+                            fade,
+                            cx,
+                        )),
+                        _ => el.on_hover(fade),
+                    };
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open(page, cx)
+                        }))
+                })
+                .child(text),
+        )
 }
 
 fn play_or_toggle(
@@ -837,7 +837,12 @@ pub fn actions(track: &Item, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
                                 cx.stop_propagation();
                                 this.toggle_repost(target.clone(), window, cx)
                             }))
-                            .child(svg().path("icons/repeat.svg").size(px(12.)).text_color(color))
+                            .child(
+                                svg()
+                                    .path("icons/repeat.svg")
+                                    .size(px(12.))
+                                    .text_color(color),
+                            )
                             .children(track.reposts.map(compact)),
                     )
                 })

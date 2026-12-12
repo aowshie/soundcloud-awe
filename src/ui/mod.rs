@@ -1,6 +1,9 @@
+mod account;
 mod action;
+mod cache;
 mod connect;
 mod cover;
+mod edit;
 mod fade;
 mod feed;
 mod field;
@@ -8,14 +11,15 @@ mod home;
 mod input;
 mod lazy;
 mod library;
-mod edit;
 mod menu;
 mod messages;
-mod peek;
+mod navigation;
 mod notices;
 mod pages;
+mod peek;
 mod player;
 mod profile;
+mod queue;
 mod scroll;
 mod settings;
 mod side;
@@ -231,6 +235,7 @@ pub struct UserView {
     tab: api::Tab,
     tabs: HashMap<api::Tab, Vec<Item>>,
     next: HashMap<api::Tab, String>,
+    tab_failed: Option<api::Tab>,
     tab_loading: bool,
     more: bool,
     links: Vec<api::Link>,
@@ -282,6 +287,9 @@ impl Scope {
 }
 
 pub struct SearchView {
+    generation: Rc<()>,
+    pending: usize,
+    failed_sections: usize,
     query: String,
     scope: Scope,
     found: api::Found,
@@ -332,9 +340,12 @@ pub struct Root {
     scale: f32,
     requested: HashSet<String>,
     image_failures: HashMap<String, u8>,
+    action_windows: HashMap<usize, crate::web::Control>,
+    action_seq: usize,
     sign_in_window: Option<crate::web::Control>,
+    prefetching: HashSet<u64>,
     prefetched: HashMap<u64, Prefetched>,
-    waves: HashMap<String, Arc<Vec<f32>>>,
+    waves: cache::Cache<Vec<f32>>,
     comment: Comment,
     copied: Option<u64>,
     menu: Option<menu::Menu>,
@@ -346,11 +357,14 @@ pub struct Root {
     reposted: HashSet<u64>,
     reposted_sets: HashSet<u64>,
     own_playlists: Option<Vec<api::OwnPlaylist>>,
+    pending_likes: HashMap<u64, bool>,
+    pending_actions: HashSet<String>,
+    playlist_writes: HashSet<u64>,
     own_loading: bool,
     copy_stamp: usize,
     liked_sets: HashSet<String>,
     start_ratio: Option<f32>,
-    play_source: Option<List>,
+
     wave_scrub: Option<WaveScrub>,
     wave_hover: Option<(String, f32)>,
     wave_live: Cell<Option<(u64, Instant)>>,
@@ -411,7 +425,7 @@ pub struct Root {
     title_copied: bool,
     track_view: Option<TrackView>,
     playlist_view: Option<PlaylistView>,
-    sets: HashMap<String, Arc<api::PlaylistDetail>>,
+    sets: cache::Cache<api::PlaylistDetail>,
     people_view: Option<PeopleView>,
     playlist_urns: std::cell::RefCell<HashMap<u64, String>>,
     suggested_offset: usize,
@@ -471,6 +485,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
     ]);
 }
 
+#[derive(Default)]
 pub struct NowPlaying {
     queue: Vec<Item>,
     original: Vec<Item>,
@@ -479,6 +494,9 @@ pub struct NowPlaying {
     failed: bool,
     protected: bool,
     request: u64,
+    queue_id: u64,
+    waiting: bool,
+    history_pending: bool,
     source: Option<List>,
     tab: Option<(u64, api::Tab)>,
     more: Option<Continuation>,
@@ -525,8 +543,10 @@ impl Root {
             scale: 1.,
             requested: HashSet::new(),
             image_failures: HashMap::new(),
+            action_windows: HashMap::new(),
+            action_seq: 0,
             sign_in_window: None,
-            waves: HashMap::new(),
+            waves: cache::Cache::new(4 * 1024 * 1024),
             comment: Comment {
                 input: cx.new(|cx| {
                     input::TextInput::new(crate::i18n::tr("Write a comment"), COMMENT_MAX, cx)
@@ -546,14 +566,18 @@ impl Root {
             reposted: HashSet::new(),
             reposted_sets: HashSet::new(),
             own_playlists: None,
+            pending_likes: HashMap::new(),
+            pending_actions: HashSet::new(),
+            playlist_writes: HashSet::new(),
             own_loading: false,
             copy_stamp: 0,
             liked_sets: HashSet::new(),
             start_ratio: None,
-            play_source: None,
+
             wave_scrub: None,
             wave_hover: None,
             wave_live: Cell::new(None),
+            prefetching: HashSet::new(),
             prefetched: HashMap::new(),
             audio: Audio::new(),
             now: None,
@@ -614,7 +638,7 @@ impl Root {
             title_copied: false,
             track_view: None,
             playlist_view: None,
-            sets: HashMap::new(),
+            sets: cache::Cache::new(32 * 1024 * 1024),
             people_view: None,
             playlist_urns: std::cell::RefCell::new(HashMap::new()),
             suggested_offset: 0,
@@ -640,7 +664,7 @@ impl Root {
         root.restore_volume();
         root.load(cx);
         root.watch_audio(cx);
-        root.apply_settings();
+        root.apply_settings(cx);
         let (details, state) = (
             root.settings.discord.details.clone(),
             root.settings.discord.state.clone(),
@@ -687,107 +711,6 @@ impl Root {
             }
         }
         root
-    }
-
-    fn open(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.dismiss_peek();
-        self.close_menu(cx);
-        if self.page == page {
-            return;
-        }
-        self.history.push(self.page);
-        if self.history.len() > HISTORY_MAX {
-            self.history.remove(0);
-        }
-        self.show(page, cx);
-    }
-
-    fn back(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self.history.pop() {
-            self.show(page, cx);
-        }
-    }
-
-    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
-        let sibling = match (self.page, page) {
-            (Page::Library(_), Page::Library(_)) => true,
-            (Page::People(from, a), Page::People(to, b)) => {
-                a == b && from != People::Likers && to != People::Likers
-            }
-            _ => false,
-        };
-        self.page = page;
-        if !sibling {
-            self.fades.jump(PAGE, 0.);
-            self.fades.tween(PAGE, 1., PAGE_FADE, 0.);
-        }
-        match page {
-            Page::Track(id) if self.track_view.as_ref().is_none_or(|view| view.id != id) => {
-                self.detail_scroll.reset();
-                self.load_track(id, false, cx);
-            }
-            Page::User(id) if self.user_view.as_ref().is_none_or(|view| view.id != id) => {
-                self.detail_scroll.reset();
-                self.load_user(id, false, cx);
-            }
-            Page::Playlist(key)
-                if self
-                    .playlist_view
-                    .as_ref()
-                    .is_none_or(|view| view.key != key) =>
-            {
-                self.detail_scroll.reset();
-                self.load_playlist(key, false, cx);
-            }
-            Page::People(kind, id)
-                if self
-                    .people_view
-                    .as_ref()
-                    .is_none_or(|view| view.kind != kind || view.id != id) =>
-            {
-                self.detail_scroll.reset();
-                self.load_people(kind, id, false, cx);
-            }
-            Page::Track(_)
-            | Page::User(_)
-            | Page::Search
-            | Page::Playlist(_)
-            | Page::People(..) => self.detail_scroll.reset(),
-            Page::Notifications => {
-                self.detail_scroll.reset();
-                self.load_notifications(cx);
-            }
-            Page::Messages(other) => {
-                self.detail_scroll.reset();
-                self.enter_messages(other, cx);
-            }
-            Page::Library(_) => {
-                self.detail_scroll.reset();
-                if self
-                    .library_view
-                    .loaded
-                    .is_none_or(|at| at.elapsed() > STALE)
-                {
-                    self.load_library_view(cx);
-                }
-                let stale = self
-                    .likes_view
-                    .as_ref()
-                    .is_none_or(|view| view.failed || view.known != self.library.liked.len());
-                if stale {
-                    self.load_likes(false, cx);
-                }
-            }
-            _ => {}
-        }
-        if self
-            .fetched
-            .get(&page)
-            .is_none_or(|at| at.elapsed() > STALE)
-        {
-            self.reload(page, cx);
-        }
-        cx.notify();
     }
 
     fn zoom_to(&mut self, target: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -940,12 +863,37 @@ impl Root {
                 self.enter_messages(other, cx);
                 self.refreshing = None;
             }
+            Page::User(_)
+                if self
+                    .user_view
+                    .as_ref()
+                    .is_some_and(|v| v.tab_failed == Some(v.tab)) =>
+            {
+                self.refreshing = None;
+                if let Some(v) = &self.user_view {
+                    self.load_tab(v.tab, v.next.get(&v.tab).cloned(), cx);
+                }
+            }
             Page::Library(_) => {
+                if self
+                    .likes_view
+                    .as_ref()
+                    .is_some_and(|v| v.failed && v.next.is_some())
+                {
+                    self.refreshing = None;
+                    self.load_likes(true, cx);
+                    return;
+                }
                 self.load_likes(false, cx);
                 self.load_library_view(cx);
                 self.refreshing = None;
             }
-            Page::Search => self.refreshing = None,
+            Page::Search => {
+                self.refreshing = None;
+                if let Some(v) = &self.search_view {
+                    self.search_for(v.query.clone(), cx);
+                }
+            }
             _ => {
                 self.refresh_liked(cx);
                 self.reload(page, cx);
@@ -958,12 +906,16 @@ impl Root {
             return;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let liked = cx
                 .background_executor()
                 .spawn(async move { session.liked_ids() })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 if let Ok(liked) = liked {
                     this.library.liked = liked;
                     cx.notify();
@@ -983,7 +935,7 @@ impl Root {
                 .spawn(async move { request_session.library() })
                 .await;
             this.update(cx, |this, cx| {
-                if !Arc::ptr_eq(&session, &this.session) || this.state != State::Ready {
+                if !this.same_session(&session) || this.state != State::Ready {
                     return;
                 }
                 match result {
@@ -1062,6 +1014,7 @@ impl Root {
 
     fn fetch_track(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let (detail, comments, related, likers, comment_likes, timed) = cx
                 .background_executor()
@@ -1093,6 +1046,9 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 this.settle(Page::Track(id), cx);
                 if quiet && detail.is_none() {
                     return;
@@ -1157,6 +1113,7 @@ impl Root {
         };
         cx.notify();
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let (comments, likes) = cx
                 .background_executor()
@@ -1168,6 +1125,9 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let Some(view) = this
                     .track_view
                     .as_mut()
@@ -1199,6 +1159,10 @@ impl Root {
             return;
         };
         let track = view.id;
+        let key = format!("comment:{comment}");
+        if !self.pending_actions.insert(key.clone()) {
+            return;
+        }
         let entry = view.comment_likes.entry(comment).or_insert((0, false));
         let liked = !entry.1;
         *entry = (
@@ -1215,6 +1179,7 @@ impl Root {
             parent,
             cx,
             move |this, done, _| {
+                this.pending_actions.remove(&key);
                 if done {
                     return;
                 }
@@ -1297,12 +1262,16 @@ impl Root {
             return;
         };
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let detail = cx
                 .background_executor()
                 .spawn(async move { session.playlist(&urn, true).ok() })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 this.settle(Page::Playlist(key), cx);
                 if keep && detail.is_none() {
                     return;
@@ -1340,12 +1309,16 @@ impl Root {
 
     fn load_playlist_owner(&mut self, key: u64, user: u64, cx: &mut Context<Self>) {
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
                 .spawn(async move { session.profile(user).ok() })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let Some(owner) = found else {
                     return;
                 };
@@ -1379,6 +1352,7 @@ impl Root {
         }
         self.library_view.loading = true;
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let (contexts, history, collection, following) = cx
                 .background_executor()
@@ -1398,6 +1372,9 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let mut images: Vec<String> = contexts
                     .iter()
                     .filter_map(|recent| match recent {
@@ -1465,6 +1442,7 @@ impl Root {
             });
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let (owner, avatar, counts, (people, next), items) = cx
                 .background_executor()
@@ -1494,6 +1472,9 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 this.settle(Page::People(kind, id), cx);
                 if keep && people.is_empty() && items.is_empty() {
                     return;
@@ -1545,6 +1526,10 @@ impl Root {
         parent: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let key = format!("follow:{user}");
+        if !self.pending_actions.insert(key.clone()) {
+            return;
+        }
         if follow {
             self.library.followings.insert(user);
         } else {
@@ -1556,6 +1541,7 @@ impl Root {
             parent,
             cx,
             move |this, done, _| {
+                this.pending_actions.remove(&key);
                 if !done {
                     if follow {
                         this.library.followings.remove(&user);
@@ -1571,6 +1557,7 @@ impl Root {
         self.suggested_offset = (self.suggested_offset + 3) % 30;
         let offset = self.suggested_offset;
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let people = cx
                 .background_executor()
@@ -1580,6 +1567,9 @@ impl Root {
                 return;
             }
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let images = people.iter().filter_map(|p| p.avatar.clone()).collect();
                 this.library.suggested = people;
                 this.request_images(images, cx);
@@ -1624,6 +1614,7 @@ impl Root {
             return;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         let urn = item.id.clone();
         cx.spawn(async move |this, cx| {
             let detail = cx
@@ -1634,13 +1625,16 @@ impl Root {
                 return;
             };
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let images = detail
                     .tracks
                     .iter()
                     .take(SET_ROWS)
                     .filter_map(|item| item.artwork.clone())
                     .collect();
-                this.sets.insert(item.id.clone(), Arc::new(detail));
+                this.sets.store(item.id.clone(), detail);
                 this.request_images(images, cx);
                 if let Some((key, _)) = this.set_detail(&item) {
                     this.play_list(List::Set(key), 0, cx);
@@ -1656,15 +1650,18 @@ impl Root {
             .iter()
             .filter(|item| item.track_id.is_none() && item.id.contains("playlist"))
             .map(|item| item.id.clone())
-            .filter(|urn| self.requested.insert(format!("set:{urn}")))
+            .filter(|urn| {
+                self.sets.get(urn).is_none() && self.requested.insert(format!("set:{urn}"))
+            })
             .collect();
         self.fetch_sets(urns, cx);
     }
 
     pub(super) fn playlist_changed(&mut self, playlist: u64, cx: &mut Context<Self>) {
         let urn = format!("soundcloud:playlists:{playlist}");
-        self.fetched.retain(|page, _| !matches!(page, Page::Playlist(_)));
-        if self.sets.contains_key(&urn) {
+        self.fetched
+            .retain(|page, _| !matches!(page, Page::Playlist(_)));
+        if self.sets.get(&urn).is_some() {
             self.requested.insert(format!("set:{urn}"));
             self.fetch_sets(vec![urn.clone()], cx);
         } else {
@@ -1673,7 +1670,11 @@ impl Root {
         let open = self
             .playlist_view
             .as_ref()
-            .filter(|view| view.detail.as_ref().is_some_and(|detail| detail.item.id == urn))
+            .filter(|view| {
+                view.detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.item.id == urn)
+            })
             .map(|view| view.key);
         if let Some(key) = open {
             self.load_playlist(key, true, cx);
@@ -1685,25 +1686,36 @@ impl Root {
             return;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             for urn in urns {
+                if !this
+                    .update(cx, |this, _| this.same_session(&origin))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
                 let fetch = urn.clone();
                 let session = session.clone();
                 let detail = cx
                     .background_executor()
                     .spawn(async move { session.playlist(&fetch, false).ok() })
                     .await;
-                let Some(detail) = detail else {
-                    continue;
-                };
                 let alive = this.update(cx, |this, cx| {
+                    if !this.same_session(&origin) {
+                        return;
+                    }
+                    this.requested.remove(&format!("set:{urn}"));
+                    let Some(detail) = detail else {
+                        return;
+                    };
                     let shown = detail.tracks.iter().take(SET_ROWS);
                     let images = shown
                         .clone()
                         .filter_map(|item| item.artwork.clone())
                         .collect();
                     let waves = shown.filter_map(|item| item.waveform.clone()).collect();
-                    this.sets.insert(urn, Arc::new(detail));
+                    this.sets.store(urn, detail);
                     this.request_images(images, cx);
                     this.request_waves(waves, cx);
                     cx.notify();
@@ -1814,6 +1826,7 @@ impl Root {
                 tab: api::Tab::All,
                 tabs: HashMap::new(),
                 next: HashMap::new(),
+                tab_failed: None,
                 tab_loading: true,
                 more: false,
                 links: Vec::new(),
@@ -1827,8 +1840,9 @@ impl Root {
             });
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
-            let (profile, (all, next), likes, followings, comments, links, followers, fans) = cx
+            let (profile, first_page, likes, followings, comments, links, followers, fans) = cx
                 .background_executor()
                 .spawn(async move {
                     std::thread::scope(|scope| {
@@ -1843,7 +1857,7 @@ impl Root {
                         likes.truncate(SIDE_ITEMS);
                         (
                             joined(profile),
-                            joined(all),
+                            all.join().ok().and_then(Result::ok),
                             likes,
                             joined(followings),
                             joined(comments),
@@ -1855,12 +1869,30 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 this.settle(Page::User(id), cx);
                 if keep && profile.is_none() {
                     return;
                 }
                 let Some(view) = this.user_view.as_mut().filter(|view| view.id == id) else {
                     return;
+                };
+                let (all, next) = match first_page {
+                    Some(page) => {
+                        if view.tab_failed == Some(api::Tab::All) {
+                            view.tab_failed = None;
+                        }
+                        page
+                    }
+                    None => {
+                        view.tab_failed = Some(api::Tab::All);
+                        (
+                            view.tabs.remove(&api::Tab::All).unwrap_or_default(),
+                            view.next.remove(&api::Tab::All),
+                        )
+                    }
                 };
                 let mut images: Vec<String> = profile
                     .iter()
@@ -1884,6 +1916,7 @@ impl Root {
                 view.profile = profile;
                 let sets = all.clone();
                 view.tabs.insert(api::Tab::All, all);
+                view.next.remove(&api::Tab::All);
                 if let Some(next) = next {
                     view.next.insert(api::Tab::All, next);
                 }
@@ -1932,6 +1965,10 @@ impl Root {
             return;
         };
         if view.tab == tab {
+            if view.tab_failed == Some(tab) && !view.more {
+                let offset = view.next.get(&tab).cloned();
+                self.load_tab(tab, offset, cx);
+            }
             return;
         }
         view.tab = tab;
@@ -1952,16 +1989,30 @@ impl Root {
             view.more = true;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let request = offset.clone();
-            let (items, next) = cx
+            let page = cx
                 .background_executor()
                 .spawn(async move { session.user_tab_page(id, tab, request.as_deref()) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let Some(view) = this.user_view.as_mut().filter(|view| view.id == id) else {
                     return;
                 };
+                let Ok((items, next)) = page else {
+                    view.more = false;
+                    view.tab_loading = false;
+                    view.tab_failed = Some(tab);
+                    cx.notify();
+                    return;
+                };
+                if view.tab_failed == Some(tab) {
+                    view.tab_failed = None;
+                }
                 let images = items
                     .iter()
                     .filter_map(|item| item.artwork.clone())
@@ -1973,8 +2024,12 @@ impl Root {
                 let sets = items.clone();
                 let user = view.id;
                 let list = view.tabs.entry(tab).or_default();
-                let seen: HashSet<String> = list.iter().map(|item| item.id.clone()).collect();
-                list.extend(items.into_iter().filter(|item| !seen.contains(&item.id)));
+                let mut seen: HashSet<String> = list.iter().map(|item| item.id.clone()).collect();
+                list.extend(
+                    items
+                        .into_iter()
+                        .filter(|item| seen.insert(item.id.clone())),
+                );
                 match next {
                     Some(next) => view.next.insert(tab, next),
                     None => view.next.remove(&tab),
@@ -2006,7 +2061,7 @@ impl Root {
             return;
         }
         let Some((tab, next)) = self.user_view.as_ref().and_then(|view| {
-            (!view.more && !view.tab_loading)
+            (!view.more && !view.tab_loading && view.tab_failed != Some(view.tab))
                 .then(|| {
                     view.next
                         .get(&view.tab)
@@ -2039,6 +2094,7 @@ impl Root {
 
     fn open_link(&mut self, url: String, cx: &mut Context<Self>) {
         let session = self.session.clone();
+        let origin = session.clone();
         let request = url.clone();
         cx.spawn(async move |this, cx| {
             let resolved = cx
@@ -2046,6 +2102,9 @@ impl Root {
                 .spawn(async move { session.resolve(&request) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let page = match resolved {
                     Ok(api::Resolved::Track(id)) => Page::Track(id),
                     Ok(api::Resolved::User(id)) => Page::User(id),
@@ -2060,7 +2119,11 @@ impl Root {
     }
 
     fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
+        let generation = Rc::new(());
         self.search_view = Some(SearchView {
+            generation: generation.clone(),
+            pending: 4,
+            failed_sections: 0,
             query: query.clone(),
             scope: Scope::All,
             found: api::Found::default(),
@@ -2071,53 +2134,80 @@ impl Root {
         } else {
             self.open(Page::Search, cx);
         }
-        let session = self.session.clone();
-        let request = query.clone();
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_executor()
-                .spawn(async move { session.search(&request) })
-                .await;
-            this.update(cx, |this, cx| {
-                let Some(view) = this.search_view.as_mut().filter(|view| view.query == query)
-                else {
-                    return;
-                };
-                let items = found
-                    .tracks
-                    .iter()
-                    .chain(&found.albums)
-                    .chain(&found.playlists);
-                let mut images: Vec<String> = found
-                    .people
-                    .iter()
-                    .filter_map(|p| p.avatar.clone())
-                    .collect();
-                images.extend(items.clone().filter_map(|item| item.artwork.clone()));
-                let waves = items.filter_map(|item| item.waveform.clone()).collect();
-                let sets: Vec<Item> = found
-                    .albums
-                    .iter()
-                    .chain(&found.playlists)
-                    .cloned()
-                    .collect();
-                view.found = found;
-                view.loading = false;
-                this.request_sets(&sets, cx);
-                this.request_images(images, cx);
-                this.request_waves(waves, cx);
-                cx.notify();
+        use api::SearchKind::*;
+        for kind in [Tracks, People, Albums, Playlists] {
+            let session = self.session.clone();
+            let origin = session.clone();
+            let generation = generation.clone();
+            let query = query.clone();
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { session.search_section(&query, kind) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if !this.same_session(&origin) {
+                        return;
+                    }
+                    let Some(view) = this
+                        .search_view
+                        .as_mut()
+                        .filter(|v| Rc::ptr_eq(&v.generation, &generation))
+                    else {
+                        return;
+                    };
+                    view.pending -= 1;
+                    if view.pending == 0 {
+                        view.loading = false;
+                    }
+                    cx.notify();
+                    let Ok(found) = result else {
+                        view.failed_sections += 1;
+                        return;
+                    };
+                    view.loading = false;
+                    let items = found
+                        .tracks
+                        .iter()
+                        .chain(&found.albums)
+                        .chain(&found.playlists);
+                    let images = found
+                        .people
+                        .iter()
+                        .filter_map(|p| p.avatar.clone())
+                        .chain(items.clone().filter_map(|i| i.artwork.clone()))
+                        .collect();
+                    let waves = items.filter_map(|i| i.waveform.clone()).collect();
+                    for (slot, total) in view.found.totals.iter_mut().zip(found.totals) {
+                        if total.is_some() {
+                            *slot = total;
+                        }
+                    }
+                    view.found.tracks.extend(found.tracks);
+                    view.found.people.extend(found.people);
+                    view.found.albums.extend(found.albums);
+                    view.found.playlists.extend(found.playlists);
+                    if matches!(view.scope, Scope::Albums | Scope::Playlists) {
+                        let sets = view.items().to_vec();
+                        this.request_sets(&sets, cx);
+                    }
+                    this.request_images(images, cx);
+                    this.request_waves(waves, cx);
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
-
     fn select_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if let Some(view) = self.search_view.as_mut()
             && view.scope != scope
         {
             view.scope = scope;
+            if matches!(scope, Scope::Albums | Scope::Playlists) {
+                let sets = view.items().to_vec();
+                self.request_sets(&sets, cx);
+            }
             cx.notify();
         }
     }
@@ -2170,269 +2260,6 @@ impl Root {
                 .map(|view| view.items().to_vec())
                 .unwrap_or_default(),
         }
-    }
-
-    fn play_list(&mut self, list: List, index: usize, cx: &mut Context<Self>) {
-        let items = self.list_items(list);
-        self.play_source = Some(list);
-        self.play(&items, index, cx);
-        self.play_source = None;
-    }
-
-    fn likes_source(list: Option<List>) -> bool {
-        matches!(list, Some(List::Liked | List::MyLikes))
-    }
-
-    fn extend_queue(&mut self, source: List, items: &[Item]) {
-        let Some(now) = self.now.as_mut().filter(|now| match source {
-            List::Liked | List::MyLikes => Self::likes_source(now.source),
-            other => now.source == Some(other),
-        }) else {
-            return;
-        };
-        let known: HashSet<String> = now.queue.iter().map(|item| item.id.clone()).collect();
-        let fresh: Vec<Item> = items
-            .iter()
-            .filter(|item| item.track_id.is_some() && !known.contains(&item.id))
-            .cloned()
-            .collect();
-        now.original.extend(fresh.iter().cloned());
-        now.queue.extend(fresh);
-    }
-
-    fn top_up_queue(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = self.now.as_ref() else {
-            return;
-        };
-        if now.index + QUEUE_AHEAD < now.queue.len() {
-            return;
-        }
-        if Self::likes_source(now.source) {
-            if self.likes_view.is_none() {
-                self.load_likes(false, cx);
-            } else if self
-                .likes_view
-                .as_ref()
-                .is_some_and(|view| !view.loading && view.next.is_some())
-            {
-                self.load_likes(true, cx);
-            }
-        } else if let Some(more) = now
-            .more
-            .as_ref()
-            .filter(|more| !more.loading && (!more.started || more.next.is_some()))
-        {
-            let (user, next, request) = (more.user, more.next.clone(), now.request);
-            self.continue_likes(user, next, request, cx);
-        } else if let Some((user, tab)) = now.tab
-            && let Some(next) = self
-                .user_view
-                .as_ref()
-                .filter(|view| view.id == user && !view.more)
-                .and_then(|view| view.next.get(&tab).cloned())
-        {
-            self.load_tab(tab, Some(next), cx);
-        }
-    }
-
-    fn continue_likes(
-        &mut self,
-        user: u64,
-        next: Option<String>,
-        request: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(more) = self.now.as_mut().and_then(|now| now.more.as_mut()) {
-            more.loading = true;
-        }
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let (items, next) = cx
-                .background_executor()
-                .spawn(async move { session.user_tab_page(user, api::Tab::Likes, next.as_deref()) })
-                .await;
-            this.update(cx, |this, cx| {
-                let Some(now) = this.now.as_mut().filter(|now| now.request == request) else {
-                    return;
-                };
-                let Some(more) = now.more.as_mut() else {
-                    return;
-                };
-                more.loading = false;
-                more.started = true;
-                more.next = next.filter(|_| !items.is_empty());
-                let resume = std::mem::take(&mut more.resume);
-                let finished = more.next.is_none();
-                let known: HashSet<u64> =
-                    now.queue.iter().filter_map(|item| item.track_id).collect();
-                let fresh: Vec<Item> = items
-                    .into_iter()
-                    .filter(|item| item.track_id.is_some_and(|id| !known.contains(&id)))
-                    .collect();
-                let images: Vec<String> = fresh
-                    .iter()
-                    .filter_map(|item| item.artwork.clone())
-                    .collect();
-                let added = !fresh.is_empty();
-                now.original.extend(fresh.iter().cloned());
-                now.queue.extend(fresh);
-                this.request_images(images, cx);
-                if resume {
-                    if added {
-                        this.advance(false, cx);
-                    } else if finished {
-                        this.autoplay_related(cx);
-                    } else if let Some(more) = this.now.as_mut().and_then(|now| now.more.as_mut()) {
-                        more.resume = true;
-                    }
-                }
-                this.top_up_queue(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn autoplay_related(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = self.now.as_mut().filter(|now| !now.autoplay) else {
-            return;
-        };
-        let Some(track_id) = now.queue.get(now.index).and_then(|item| item.track_id) else {
-            return;
-        };
-        now.autoplay = true;
-        let request = now.request;
-        let played: HashSet<u64> = now.queue.iter().filter_map(|item| item.track_id).collect();
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let related = cx
-                .background_executor()
-                .spawn(async move { session.related(track_id) })
-                .await;
-            this.update(cx, |this, cx| {
-                let Some(now) = this.now.as_mut().filter(|now| now.request == request) else {
-                    return;
-                };
-                now.autoplay = false;
-                let Some(next) = related
-                    .into_iter()
-                    .find(|item| item.track_id.is_some_and(|id| !played.contains(&id)))
-                else {
-                    return;
-                };
-                let art = next.artwork.clone();
-                now.original.push(next.clone());
-                now.queue.push(next);
-                now.index = now.queue.len() - 1;
-                this.start_current(cx);
-                if let Some(url) = art {
-                    this.request_images(vec![url], cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn play_list_at(&mut self, list: List, index: usize, ratio: f32, cx: &mut Context<Self>) {
-        self.start_ratio = Some(ratio);
-        self.play_list(list, index, cx);
-        self.start_ratio = None;
-    }
-
-    fn play(&mut self, items: &[Item], index: usize, cx: &mut Context<Self>) {
-        let Some(chosen) = items.get(index).filter(|item| item.track_id.is_some()) else {
-            return;
-        };
-        let chosen_id = chosen.id.clone();
-        let queue: Vec<Item> = items
-            .iter()
-            .filter(|item| item.track_id.is_some())
-            .cloned()
-            .collect();
-        let index = queue
-            .iter()
-            .position(|item| item.id == chosen_id)
-            .unwrap_or(0);
-        let request = self.now.as_ref().map_or(0, |now| now.request + 1);
-        let source = self.play_source;
-        let (queue, index) = match source {
-            Some(List::MyLikes) => match self.likes_view.as_ref() {
-                Some(view) if !view.items.is_empty() => {
-                    let full: Vec<Item> = view
-                        .items
-                        .iter()
-                        .filter(|item| item.track_id.is_some())
-                        .cloned()
-                        .collect();
-                    match full.iter().position(|item| item.id == chosen_id) {
-                        Some(found) => (full, found),
-                        None => (queue, index),
-                    }
-                }
-                _ => (queue, index),
-            },
-            _ => (queue, index),
-        };
-        let tab = match source {
-            Some(List::Profile) => self.user_view.as_ref().map(|view| (view.id, view.tab)),
-            _ => None,
-        };
-        let liker = match source {
-            Some(List::Likes) => self.user_view.as_ref().map(|view| view.id),
-            Some(List::People) => self
-                .people_view
-                .as_ref()
-                .filter(|view| view.kind == People::Likes)
-                .map(|view| view.id),
-            _ => None,
-        };
-        let more = liker.map(|user| Continuation {
-            user,
-            next: None,
-            started: false,
-            loading: false,
-            resume: false,
-        });
-        let original = queue.clone();
-        let (queue, index) = if self.shuffle {
-            shuffled(&queue, index)
-        } else {
-            (queue, index)
-        };
-        self.now = Some(NowPlaying {
-            queue,
-            original,
-            index,
-            loading: true,
-            failed: false,
-            protected: false,
-            request,
-            source,
-            tab,
-            more,
-            autoplay: false,
-        });
-        self.start_current(cx);
-        self.top_up_queue(cx);
-    }
-
-    fn shuffle_list(&mut self, list: List, cx: &mut Context<Self>) {
-        let items = self.list_items(list);
-        let playable = items.iter().filter(|item| item.track_id.is_some()).count();
-        if playable == 0 {
-            return;
-        }
-        self.shuffle = true;
-        let pick = (RandomState::new().hash_one(playable) % playable as u64) as usize;
-        let index = items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.track_id.is_some())
-            .nth(pick)
-            .map_or(0, |(index, _)| index);
-        self.play(&items, index, cx);
     }
 
     fn history_items(&self) -> Vec<&Item> {
@@ -2504,7 +2331,7 @@ impl Root {
             return;
         };
         let offset = match (&self.likes_view, more) {
-            (Some(view), true) if view.loading => return,
+            (Some(view), _) if view.loading => return,
             (Some(view), true) => match view.next.clone() {
                 Some(next) => Some(next),
                 None => return,
@@ -2512,7 +2339,7 @@ impl Root {
             _ => None,
         };
         let known = self.library.liked.len();
-        match self.likes_view.as_mut().filter(|_| more) {
+        match self.likes_view.as_mut() {
             Some(view) => view.loading = true,
             None => {
                 self.likes_view = Some(LikesView {
@@ -2526,6 +2353,7 @@ impl Root {
         }
         cx.notify();
         let session = self.session.clone();
+        let origin = session.clone();
         let request = offset.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -2533,21 +2361,28 @@ impl Root {
                 .spawn(async move { session.track_likes(user, request.as_deref()) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let Some(view) = this.likes_view.as_mut() else {
                     return;
                 };
                 view.loading = false;
                 match result {
                     Ok((items, next)) => {
+                        if !more {
+                            view.items.clear();
+                            view.known = known;
+                        }
                         let images: Vec<String> = items
                             .iter()
                             .filter_map(|item| item.artwork.clone())
                             .collect();
-                        let seen: HashSet<String> =
+                        let mut seen: HashSet<String> =
                             view.items.iter().map(|item| item.id.clone()).collect();
                         let fresh: Vec<Item> = items
                             .into_iter()
-                            .filter(|item| !seen.contains(&item.id))
+                            .filter(|item| seen.insert(item.id.clone()))
                             .collect();
                         view.items.extend(fresh.iter().cloned());
                         view.next = next;
@@ -2557,14 +2392,17 @@ impl Root {
                             .filter_map(|item| item.waveform.clone())
                             .collect();
                         this.extend_queue(List::Liked, &fresh);
+                        if this.now.as_ref().is_some_and(|now| now.waiting) {
+                            this.advance(this.repeat == Repeat::All, cx);
+                        }
                         this.request_images(images, cx);
                         this.request_waves(waves, cx);
                     }
                     Err(_) => {
-                        if offset.is_none() {
-                            view.failed = true;
+                        view.failed = true;
+                        if let Some(now) = &mut this.now {
+                            now.waiting = false;
                         }
-                        view.next = None;
                     }
                 }
                 cx.notify();
@@ -2573,7 +2411,6 @@ impl Root {
         })
         .detach();
     }
-
     fn more_people_if_near_end(&mut self, cx: &mut Context<Self>) {
         let Page::People(kind, id) = self.page else {
             return;
@@ -2598,12 +2435,16 @@ impl Root {
             view.more = true;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let (people, next) = cx
                 .background_executor()
                 .spawn(async move { session.people_page(api_kind, id, Some(&next)) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let Some(view) = this
                     .people_view
                     .as_mut()
@@ -2632,7 +2473,7 @@ impl Root {
             || self
                 .likes_view
                 .as_ref()
-                .is_none_or(|view| view.loading || view.next.is_none())
+                .is_none_or(|view| view.loading || view.failed || view.next.is_none())
         {
             return;
         }
@@ -2641,232 +2482,6 @@ impl Root {
         if left < 1200. {
             self.load_likes(true, cx);
         }
-    }
-
-    fn play_shelf(&mut self, shelf: usize, index: usize, cx: &mut Context<Self>) {
-        if let Some(items) = self
-            .library
-            .shelves
-            .get(shelf)
-            .map(|shelf| shelf.items.clone())
-        {
-            self.play(&items, index, cx);
-        }
-    }
-
-    fn start_current(&mut self, cx: &mut Context<Self>) {
-        if let Some(played) = self
-            .now
-            .as_ref()
-            .and_then(|now| now.queue.get(now.index))
-            .filter(|item| item.track_id.is_some())
-            .cloned()
-        {
-            if let Some(art) = played.artwork.clone() {
-                self.request_hero(art, cx);
-            }
-            if let Some(wave) = played.waveform.clone() {
-                self.request_waves(vec![wave], cx);
-            }
-            self.note_played(played, cx);
-        }
-        let Some(now) = self.now.as_mut() else {
-            return;
-        };
-        let Some(track_id) = now.queue.get(now.index).and_then(|item| item.track_id) else {
-            return;
-        };
-        now.request += 1;
-        now.loading = true;
-        now.failed = false;
-        now.protected = false;
-        let request = now.request;
-        let length = now.queue.get(now.index).map_or(0, |item| item.duration_ms);
-        let start_ms = self
-            .start_ratio
-            .take()
-            .map_or(0, |ratio| (length as f32 * ratio.clamp(0., 1.)) as u64);
-        self.audio.stop();
-        self.status = Status::default();
-        self.prefetched
-            .retain(|_, entry| entry.at.elapsed() < PREFETCH_TTL);
-        if let Some(entry) = self.prefetched.remove(&track_id) {
-            now.loading = false;
-            self.audio.load(entry.hls, start_ms, entry.head);
-            self.prefetch_next(cx);
-            cx.notify();
-            return;
-        }
-        cx.notify();
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let stream = cx
-                .background_executor()
-                .spawn(async move { session.stream(track_id) })
-                .await;
-            this.update(cx, |this, cx| {
-                let Some(now) = this.now.as_mut().filter(|now| now.request == request) else {
-                    return;
-                };
-                now.loading = false;
-                match stream {
-                    Ok(hls) => {
-                        this.audio.load(Arc::new(hls), start_ms, Vec::new());
-                        this.prefetch_next(cx);
-                    }
-                    Err(ApiError::Protected) => {
-                        now.protected = true;
-                        if this.settings.general.support_drm && crate::web::available() {
-                            this.audio.load_web(track_id, start_ms);
-                        } else {
-                            now.failed = true;
-                        }
-                    }
-                    Err(_) => now.failed = true,
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn prefetch_next(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = self.now.as_ref() else {
-            return;
-        };
-        let next = if now.index + 1 < now.queue.len() {
-            now.index + 1
-        } else if self.repeat == Repeat::All {
-            0
-        } else {
-            return;
-        };
-        let Some(track_id) = now.queue.get(next).and_then(|item| item.track_id) else {
-            return;
-        };
-        if self.prefetched.contains_key(&track_id) {
-            return;
-        }
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { session.prefetch(track_id) })
-                .await;
-            if let Ok((hls, head)) = result {
-                this.update(cx, |this, _| {
-                    this.prefetched.insert(
-                        track_id,
-                        Prefetched {
-                            at: Instant::now(),
-                            hls: Arc::new(hls),
-                            head,
-                        },
-                    );
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    fn starting(&self) -> bool {
-        self.now.as_ref().is_some_and(|now| {
-            !now.failed && (now.loading || (!self.status.loaded && !self.status.failed))
-        })
-    }
-
-    fn toggle(&mut self, cx: &mut Context<Self>) {
-        if self.starting() {
-            return;
-        }
-        let Some(now) = self.now.as_ref() else {
-            return;
-        };
-        if now.failed {
-            self.start_current(cx);
-        } else if self.status.ended {
-            self.audio.seek(0);
-        } else if self.status.playing {
-            self.audio.pause();
-            self.status.playing = false;
-            cx.notify();
-        } else {
-            self.audio.resume();
-            self.status.playing = self.status.loaded;
-            cx.notify();
-        }
-    }
-
-    fn next(&mut self, cx: &mut Context<Self>) {
-        self.advance(self.repeat != Repeat::Off, cx);
-    }
-
-    fn advance(&mut self, wrap: bool, cx: &mut Context<Self>) {
-        let Some(now) = self.now.as_mut() else {
-            return;
-        };
-        if now.index + 1 < now.queue.len() {
-            now.index += 1;
-            self.start_current(cx);
-            self.top_up_queue(cx);
-        } else if wrap && !now.queue.is_empty() {
-            now.index = 0;
-            self.start_current(cx);
-        } else if let Some(more) = now
-            .more
-            .as_mut()
-            .filter(|more| more.loading || !more.started || more.next.is_some())
-        {
-            more.resume = true;
-            self.top_up_queue(cx);
-        } else {
-            self.autoplay_related(cx);
-        }
-    }
-
-    fn finished(&mut self, cx: &mut Context<Self>) {
-        match self.repeat {
-            Repeat::One => self.audio.seek(0),
-            Repeat::All => self.advance(true, cx),
-            Repeat::Off => self.advance(false, cx),
-        }
-    }
-
-    fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
-        self.shuffle = !self.shuffle;
-        if let Some(now) = self.now.as_mut()
-            && let Some(current) = now.queue.get(now.index).map(|item| item.id.clone())
-        {
-            let position = now
-                .original
-                .iter()
-                .position(|item| item.id == current)
-                .unwrap_or(0);
-            (now.queue, now.index) = if self.shuffle {
-                shuffled(&now.original, position)
-            } else {
-                (now.original.clone(), position)
-            };
-        }
-        cx.notify();
-    }
-
-    fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
-        self.repeat = match self.repeat {
-            Repeat::Off => Repeat::All,
-            Repeat::All => Repeat::One,
-            Repeat::One => Repeat::Off,
-        };
-        cx.notify();
-    }
-
-    fn current_track(&self) -> Option<u64> {
-        self.now
-            .as_ref()
-            .and_then(|now| now.queue.get(now.index))
-            .and_then(|item| item.track_id)
     }
 
     fn liked(&self) -> bool {
@@ -2885,6 +2500,7 @@ impl Root {
             return;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -2892,6 +2508,9 @@ impl Root {
                 .await;
             if let Some(found) = found {
                 this.update(cx, |this, cx| {
+                    if !this.same_session(&origin) {
+                        return;
+                    }
                     this.liked_sets = found;
                     cx.notify();
                 })
@@ -2937,6 +2556,10 @@ impl Root {
             return;
         };
         let urn = item.id.clone();
+        let key = format!("set:{urn}");
+        if !self.pending_actions.insert(key.clone()) {
+            return;
+        }
         let liked = !self.liked_sets.contains(&urn);
         if liked {
             self.liked_sets.insert(urn.clone());
@@ -2951,6 +2574,7 @@ impl Root {
             window.bounds(),
             cx,
             move |this, done, cx| {
+                this.pending_actions.remove(&key);
                 if !done {
                     if liked {
                         this.liked_sets.remove(&urn);
@@ -2968,7 +2592,11 @@ impl Root {
             self.sign_in(window, cx);
             return;
         };
-        let liked = !self.library.liked.contains(&track);
+        let liked = !self
+            .pending_likes
+            .get(&track)
+            .copied()
+            .unwrap_or_else(|| self.library.liked.contains(&track));
         self.send_like(user, track, liked, window.bounds(), cx);
     }
 
@@ -2980,6 +2608,9 @@ impl Root {
         parent: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_likes.insert(track, liked).is_some() {
+            return;
+        }
         if liked {
             self.library.liked.insert(track);
         } else {
@@ -2990,7 +2621,12 @@ impl Root {
             move |session| session.like_action(user, track, liked),
             parent,
             cx,
-            move |this, done, _| {
+            move |this, done, cx| {
+                let target = this.pending_likes.remove(&track).unwrap_or(liked);
+                if done && target != liked {
+                    this.send_like(user, track, target, parent, cx);
+                    return;
+                }
                 if !done {
                     if liked {
                         this.library.liked.remove(&track);
@@ -3015,31 +2651,47 @@ impl Root {
         finish: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let action = cx
                 .background_executor()
                 .spawn(async move { build(&session) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let opened = action
                     .ok()
                     .and_then(|action| action::open(&action, parent, this.scale));
                 match opened {
-                    Some((_, events)) => Self::watch_web(events, cx, move |this, found, cx| {
-                        let ok = found.as_deref() == Some("ok");
-                        this.last_failure = if ok {
-                            None
-                        } else {
-                            Some(
-                                found
-                                    .map(|text| {
-                                        text.trim_start_matches("fail:").chars().take(160).collect()
-                                    })
-                                    .unwrap_or_else(|| "no response".to_owned()),
-                            )
-                        };
-                        finish(this, ok, cx)
-                    }),
+                    Some((control, events)) => {
+                        this.action_seq += 1;
+                        let id = this.action_seq;
+                        this.action_windows.insert(id, control);
+                        Self::watch_web(events, cx, move |this, found, cx| {
+                            this.action_windows.remove(&id);
+                            if !this.same_session(&origin) {
+                                return;
+                            }
+                            let ok = found.as_deref() == Some("ok");
+                            this.last_failure = if ok {
+                                None
+                            } else {
+                                Some(
+                                    found
+                                        .map(|text| {
+                                            text.trim_start_matches("fail:")
+                                                .chars()
+                                                .take(160)
+                                                .collect()
+                                        })
+                                        .unwrap_or_else(|| "no response".to_owned()),
+                                )
+                            };
+                            finish(this, ok, cx)
+                        })
+                    }
                     None => {
                         this.last_failure = Some("request was not built".to_owned());
                         finish(this, false, cx);
@@ -3077,109 +2729,6 @@ impl Root {
         .detach();
     }
 
-    fn previous(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = self.now.as_mut() else {
-            return;
-        };
-        if self.status.position_ms > RESTART_THRESHOLD_MS || now.index == 0 {
-            self.audio.seek(0);
-        } else {
-            now.index -= 1;
-            self.start_current(cx);
-        }
-    }
-
-    fn seek(&mut self, ratio: f32, cx: &mut Context<Self>) {
-        if self.status.duration_ms > 0 && !self.starting() {
-            let target = (self.status.duration_ms as f32 * ratio) as u64;
-            self.status.position_ms = target;
-            self.audio.seek(target);
-            cx.notify();
-        }
-    }
-
-    fn watch_audio(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(STATUS_POLL).await;
-                let alive = this.update(cx, |this, cx| {
-                    this.poll_tray(cx);
-                    this.poll_taskbar(cx);
-                    this.sync_discord();
-                    this.audio.tick();
-                    let status = this.audio.status();
-                    if status == this.status {
-                        return;
-                    }
-                    this.polls = this.polls.wrapping_add(1);
-                    let moved_only = Status {
-                        position_ms: this.status.position_ms,
-                        ..status
-                    } == this.status;
-                    if moved_only
-                        && (!this.hwnd.is_some_and(crate::native::visible)
-                            || (!this.active && this.polls % BACKGROUND_POLLS != 0))
-                    {
-                        this.status = status;
-                        return;
-                    }
-                    let finished = status.ended && !this.status.ended;
-                    let failed = status.failed && !this.status.failed;
-                    this.status = status;
-                    if let Some(now) = this.now.as_mut()
-                        && failed
-                    {
-                        now.failed = true;
-                    }
-                    if finished {
-                        this.finished(cx);
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn signed_in_now(&self) -> bool {
-        self.session.signed_in()
-    }
-
-    fn sign_in(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if let Some(control) = &self.sign_in_window {
-            control.activate();
-            return;
-        }
-        let (control, events) = sign_in::open(window.bounds(), window.scale_factor());
-        self.sign_in_window = Some(control);
-        Self::watch_web(events, cx, |this, found, cx| {
-            this.sign_in_window = None;
-            if let Some(token) = found {
-                this.signed_in(token, cx);
-            }
-        });
-    }
-
-    fn signed_in(&mut self, token: String, cx: &mut Context<Self>) {
-        token::save(&token);
-        self.session = Arc::new(Session::new(Some(token)));
-        self.load(cx);
-    }
-
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.profile_menu = false;
-        token::forget();
-        self.session = Arc::new(Session::new(None));
-        self.page = Page::Home;
-        self.history.clear();
-        self.likes_view = None;
-        self.notifications.clear();
-        self.load(cx);
-    }
-
     fn load(&mut self, cx: &mut Context<Self>) {
         self.state = State::Loading;
         self.refreshing = None;
@@ -3187,12 +2736,40 @@ impl Root {
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let request_session = session.clone();
-            let result = cx
+            let mut result = cx
                 .background_executor()
-                .spawn(async move { request_session.library() })
+                .spawn(async move { request_session.home() })
                 .await;
+            if let Ok(library) = &mut result
+                && library.user_id.is_some()
+            {
+                let preview = library.clone();
+                if !this
+                    .update(cx, |this, cx| {
+                        if !this.same_session(&session) {
+                            return false;
+                        }
+                        this.library = preview;
+                        this.fetch_images(cx);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let mut full = std::mem::take(library);
+                let worker = session.clone();
+                *library = cx
+                    .background_executor()
+                    .spawn(async move {
+                        worker.complete_library(&mut full);
+                        full
+                    })
+                    .await;
+            }
             this.update(cx, |this, cx| {
-                if !Arc::ptr_eq(&session, &this.session) {
+                if !this.same_session(&session) {
                     return;
                 }
                 match result {
@@ -3343,7 +2920,7 @@ impl Root {
     fn request_waves(&mut self, candidates: Vec<String>, cx: &mut Context<Self>) {
         let urls: Vec<String> = candidates
             .into_iter()
-            .filter(|url| self.requested.insert(url.clone()))
+            .filter(|url| self.waves.get(url).is_none() && self.requested.insert(url.clone()))
             .collect();
         if urls.is_empty() {
             return;
@@ -3355,11 +2932,13 @@ impl Root {
                     .background_executor()
                     .spawn(async move { api::waveform(&fetch_url) })
                     .await;
-                let Some(wave) = wave else {
-                    continue;
-                };
                 let alive = this.update(cx, |this, cx| {
-                    this.waves.insert(url, Arc::new(wave));
+                    this.requested.remove(&url);
+                    let Some(wave) = wave else {
+                        return;
+                    };
+                    let bytes = wave.capacity() * size_of::<f32>();
+                    this.waves.insert(url, wave, bytes);
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -3417,12 +2996,16 @@ impl Root {
         }
         self.notices_loading = true;
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let list = cx
                 .background_executor()
                 .spawn(async move { session.notifications(NOTICES) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let images = list
                     .iter()
                     .flat_map(|notice| {
@@ -3461,20 +3044,36 @@ impl Root {
         cx.notify();
     }
 
+    fn apply_streamer(&mut self, previous: bool) {
+        if !crate::native::change_streamer(
+            &mut self.settings.general.streamer_mode,
+            previous,
+            |on| {
+                self.hwnd
+                    .is_some_and(|hwnd| crate::native::protect(hwnd, on))
+            },
+        ) {
+            if let Some(tray) = self.tray.as_mut() {
+                tray.refresh(&self.settings);
+            }
+            crate::native::warn(
+                "Windows could not change streamer mode. Check your capture before sharing.",
+                "Windows не удалось изменить режим стримера. Проверьте захват перед трансляцией.",
+            );
+        }
+    }
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.apply_streamer(self.applied.general.streamer_mode);
         let settings = self.settings.clone();
-        cx.background_spawn(async move { crate::settings::save_latest(settings) })
+        cx.background_spawn(crate::settings::save_latest(settings))
             .detach();
         let previous = std::mem::replace(&mut self.applied, self.settings.clone());
         crate::settings::apply(&self.settings);
         let now = &self.settings;
-        if let Some(hwnd) = self.hwnd {
-            if previous.app_icon != now.app_icon {
-                crate::native::set_icon(hwnd, now.app_icon);
-            }
-            if previous.general.streamer_mode != now.general.streamer_mode {
-                crate::native::protect(hwnd, now.general.streamer_mode);
-            }
+        if let Some(hwnd) = self.hwnd
+            && previous.app_icon != now.app_icon
+        {
+            crate::native::set_icon(hwnd, now.app_icon);
         }
         if !now.general.close_to_tray {
             self.tray = None;
@@ -3493,11 +3092,16 @@ impl Root {
         cx.notify();
     }
 
-    fn apply_settings(&mut self) {
+    fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        self.apply_streamer(false);
+        if self.applied.general.streamer_mode != self.settings.general.streamer_mode {
+            cx.background_spawn(crate::settings::save_latest(self.settings.clone()))
+                .detach();
+        }
+        self.applied.general.streamer_mode = self.settings.general.streamer_mode;
         crate::settings::apply(&self.settings);
         if let Some(hwnd) = self.hwnd {
             crate::native::set_icon(hwnd, self.settings.app_icon);
-            crate::native::protect(hwnd, self.settings.general.streamer_mode);
         }
         if self.settings.general.close_to_tray {
             match self.tray.as_mut() {
@@ -3546,7 +3150,7 @@ impl Root {
             self.settings.discord.state = state.to_owned();
             self.applied.discord = self.settings.discord.clone();
             let settings = self.settings.clone();
-            cx.background_spawn(async move { crate::settings::save_latest(settings) })
+            cx.background_spawn(crate::settings::save_latest(settings))
                 .detach();
         }
         self.sync_permalink(cx);
@@ -3877,6 +3481,7 @@ impl Root {
         parent: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let revision = self.comment.input.read(cx).revision;
         self.comment.sending = true;
         cx.notify();
         self.perform(
@@ -3886,7 +3491,9 @@ impl Root {
             move |this, done, cx| {
                 this.comment.sending = false;
                 if done {
-                    if this.comment.track == Some(track) {
+                    if this.comment.track == Some(track)
+                        && this.comment.input.read(cx).revision == revision
+                    {
                         this.comment.input.update(cx, |input, cx| input.clear(cx));
                         this.comment.reply = None;
                         this.comment.reply_at = None;
@@ -3918,6 +3525,9 @@ impl Root {
             }
             (_, Page::Feed) if !self.signed_in_now() => {
                 connect::sign_in_prompt(&self.fades, cx).into_any_element()
+            }
+            (State::Loading, Page::Home) if !self.library.shelves.is_empty() => {
+                home::render(self, cx).into_any_element()
             }
             (State::Loading, Page::Home) => home::placeholder().into_any_element(),
             (State::Loading, Page::Feed) => feed::placeholder().into_any_element(),
@@ -4206,6 +3816,13 @@ pub fn heading(text: impl Into<gpui::SharedString>) -> impl IntoElement {
         .child(text.into())
 }
 
+fn shuffle_slice(items: &mut [Item]) {
+    let seed = RandomState::new();
+    for index in (1..items.len()).rev() {
+        let pick = (seed.hash_one(index) % (index as u64 + 1)) as usize;
+        items.swap(index, pick);
+    }
+}
 fn shuffled(items: &[Item], keep: usize) -> (Vec<Item>, usize) {
     let mut rest: Vec<Item> = items
         .iter()
@@ -4213,11 +3830,7 @@ fn shuffled(items: &[Item], keep: usize) -> (Vec<Item>, usize) {
         .filter(|(index, _)| *index != keep)
         .map(|(_, item)| item.clone())
         .collect();
-    let seed = RandomState::new();
-    for index in (1..rest.len()).rev() {
-        let pick = (seed.hash_one(index) % (index as u64 + 1)) as usize;
-        rest.swap(index, pick);
-    }
+    shuffle_slice(&mut rest);
     let mut queue = Vec::with_capacity(items.len());
     queue.extend(items.get(keep).cloned());
     queue.extend(rest);

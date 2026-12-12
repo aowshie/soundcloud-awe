@@ -62,6 +62,7 @@ pub fn bind(cx: &mut App) {
 }
 
 pub struct TextInput {
+    pub(super) revision: u64,
     focus: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
@@ -78,6 +79,7 @@ pub struct TextInput {
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, limit: usize, cx: &mut Context<Self>) -> Self {
         Self {
+            revision: 0,
             focus: cx.focus_handle(),
             content: SharedString::default(),
             placeholder: placeholder.into(),
@@ -103,6 +105,7 @@ impl TextInput {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let text: String = text.chars().take(self.limit).collect();
         self.selected = text.len()..text.len();
+        self.revision = self.revision.wrapping_add(1);
         self.content = text.into();
         self.reversed = false;
         self.marked = None;
@@ -116,6 +119,7 @@ impl TextInput {
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.revision = self.revision.wrapping_add(1);
         self.content = SharedString::default();
         self.selected = 0..0;
         self.reversed = false;
@@ -412,6 +416,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         let new_text = self.sanitize(new_text, &range);
+        self.revision = self.revision.wrapping_add(1);
         self.content =
             (self.content[..range.start].to_owned() + &new_text + &self.content[range.end..])
                 .into();
@@ -437,6 +442,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
         let new_text = self.sanitize(new_text, &range);
+        self.revision = self.revision.wrapping_add(1);
         self.content =
             (self.content[..range.start].to_owned() + &new_text + &self.content[range.end..])
                 .into();

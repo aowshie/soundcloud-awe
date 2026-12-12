@@ -5,6 +5,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::http;
+mod messages;
+mod pagination;
+mod playlist;
 
 const SITE: &str = "https://soundcloud.com";
 const API: &str = "https://api-v2.soundcloud.com";
@@ -259,6 +262,13 @@ pub struct Notification {
     pub created: String,
 }
 
+#[derive(Clone, Copy)]
+pub enum SearchKind {
+    Tracks,
+    People,
+    Albums,
+    Playlists,
+}
 #[derive(Default)]
 pub struct Found {
     pub people: Vec<Profile>,
@@ -533,6 +543,11 @@ impl Session {
     }
 
     pub fn library(&self) -> Result<Library, ApiError> {
+        let mut library = self.home()?;
+        self.complete_library(&mut library);
+        Ok(library)
+    }
+    pub fn home(&self) -> Result<Library, ApiError> {
         let mut library = Library::default();
         let me = match self.token {
             Some(_) => Some(self.get::<RawUser>("/me")?),
@@ -543,47 +558,49 @@ impl Session {
             .and_then(|me| me.avatar_url.as_deref())
             .and_then(artwork_url);
         library.shelves.extend(self.selections());
-        if me.is_some() {
-            let at = usize::from(
-                library
-                    .shelves
-                    .first()
-                    .is_some_and(|shelf| shelf.id.contains("personalized-tracks")),
-            );
-            library.shelves.insert(
-                at,
-                shelf(
-                    "recent",
-                    "Recently played",
-                    self.wrapped("/me/play-history/tracks?limit=24"),
-                ),
-            );
-        }
-        if let Some(id) = me.as_ref().and_then(|me| me.id) {
-            library.shelves.push(shelf(
-                "likes",
-                "Your likes",
-                self.wrapped(&format!("/users/{id}/track_likes?limit=24")),
-            ));
-            library.feed = self.wrapped("/stream?limit=40");
-            library.user_id = Some(id);
-            library.liked = self
-                .get::<Page<u64>>("/me/track_likes/ids?limit=5000")
-                .map(|page| page.collection.into_iter().collect())
-                .unwrap_or_default();
-            library.followings = self
-                .get::<Page<RawProfile>>(&format!("/users/{id}/followings?limit=200"))
-                .map(|page| {
-                    page.collection
-                        .into_iter()
-                        .filter_map(|raw| raw.id)
-                        .collect()
-                })
-                .unwrap_or_default();
-            library.suggested = self.suggested(0);
+        library.user_id = me.and_then(|user| user.id);
+        Ok(library)
+    }
+    pub fn complete_library(&self, library: &mut Library) {
+        if let Some(id) = library.user_id {
+            std::thread::scope(|scope| {
+                let feed = scope.spawn(|| self.wrapped("/stream?limit=40"));
+                let liked = scope.spawn(|| self.liked_ids().unwrap_or_default());
+                let recent = scope.spawn(|| self.wrapped("/me/play-history/tracks?limit=24"));
+                let at = usize::from(
+                    library
+                        .shelves
+                        .first()
+                        .is_some_and(|shelf| shelf.id.contains("personalized-tracks")),
+                );
+                library.shelves.insert(
+                    at,
+                    shelf(
+                        "recent",
+                        "Recently played",
+                        recent.join().unwrap_or_default(),
+                    ),
+                );
+                library.shelves.push(shelf(
+                    "likes",
+                    "Your likes",
+                    self.wrapped(&format!("/users/{id}/track_likes?limit=24")),
+                ));
+                library.feed = feed.join().unwrap_or_default();
+                library.liked = liked.join().unwrap_or_default();
+                library.followings = self
+                    .get::<Page<RawProfile>>(&format!("/users/{id}/followings?limit=200"))
+                    .map(|page| {
+                        page.collection
+                            .into_iter()
+                            .filter_map(|raw| raw.id)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                library.suggested = self.suggested(0);
+            });
         }
         library.shelves.retain(|shelf| !shelf.items.is_empty());
-        Ok(library)
     }
 
     pub fn liked_ids(&self) -> Result<HashSet<u64>, ApiError> {
@@ -802,9 +819,7 @@ impl Session {
             .protected(http::agent().post(GRAPH), token)
             .header("Content-Type", "application/json")
             .header("Apollographql-Client-Name", "v2");
-        let mut response = request
-            .send(body.to_string())
-            .map_err(|_| ApiError::Network)?;
+        let mut response = request.send(body.to_string()).map_err(http::error)?;
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(ApiError::Status(status));
@@ -824,73 +839,6 @@ impl Session {
         Ok(value)
     }
 
-    pub fn track_likes(
-        &self,
-        user_id: u64,
-        offset: Option<&str>,
-    ) -> Result<(Vec<Item>, Option<String>), ApiError> {
-        self.paged(&format!("/users/{user_id}/track_likes?limit=200"), offset)
-    }
-
-    fn paged(
-        &self,
-        path: &str,
-        offset: Option<&str>,
-    ) -> Result<(Vec<Item>, Option<String>), ApiError> {
-        let mut path = format!("{path}&linked_partitioning=1");
-        if let Some(offset) = offset.filter(|offset| valid_offset(offset)) {
-            path.push_str("&offset=");
-            path.push_str(offset);
-        }
-        let page: Page<Entry> = self.get(&path)?;
-        let next = next_offset(page.next_href.as_deref());
-        let items: Vec<Item> = page
-            .collection
-            .into_iter()
-            .filter_map(|entry| entry.track.or(entry.playlist).or(Some(entry.raw)))
-            .filter_map(item)
-            .collect();
-        Ok((items, next))
-    }
-
-    pub fn user_tab_page(
-        &self,
-        user_id: u64,
-        tab: Tab,
-        offset: Option<&str>,
-    ) -> (Vec<Item>, Option<String>) {
-        let path = match tab {
-            Tab::All => format!("/stream/users/{user_id}?limit=24"),
-            Tab::Popular => format!("/users/{user_id}/toptracks?limit=24"),
-            Tab::Tracks => format!("/users/{user_id}/tracks?limit=24"),
-            Tab::Albums => format!("/users/{user_id}/albums?limit=24"),
-            Tab::Playlists => format!("/users/{user_id}/playlists_without_albums?limit=24"),
-            Tab::Reposts => format!("/stream/users/{user_id}/reposts?limit=24"),
-            Tab::Likes => format!("/users/{user_id}/likes?limit=40"),
-        };
-        self.paged(&path, offset).unwrap_or_default()
-    }
-
-    pub fn all_likes(&self, user_id: u64, cap: usize) -> Vec<Item> {
-        let mut items = Vec::new();
-        let mut offset: Option<String> = None;
-        for _ in 0..12 {
-            let Ok((page, next)) = self.paged(
-                &format!("/users/{user_id}/likes?limit=200"),
-                offset.as_deref(),
-            ) else {
-                break;
-            };
-            items.extend(page);
-            match next {
-                Some(next) if items.len() < cap => offset = Some(next),
-                _ => break,
-            }
-        }
-        items.truncate(cap);
-        items
-    }
-
     pub fn links(&self, user_id: u64) -> Vec<Link> {
         self.get::<Vec<RawLink>>(&format!("/users/soundcloud:users:{user_id}/web-profiles"))
             .map(|links| links.into_iter().filter_map(link).take(12).collect())
@@ -907,7 +855,7 @@ impl Session {
     }
 
     pub fn user_tab(&self, user_id: u64, tab: Tab) -> Vec<Item> {
-        self.user_tab_page(user_id, tab, None).0
+        self.user_tab_page(user_id, tab, None).unwrap_or_default().0
     }
 
     pub fn followings(&self, user_id: u64, limit: usize) -> Vec<Profile> {
@@ -949,41 +897,26 @@ impl Session {
             .unwrap_or_default()
     }
 
-    pub fn search(&self, query: &str) -> Found {
+    pub fn search_section(&self, query: &str, kind: SearchKind) -> Result<Found, ApiError> {
         let query = encode(query);
-        let listed = |kind: &str, limit: usize| {
-            self.get::<Page<RawItem>>(&format!("/search/{kind}?q={query}&limit={limit}"))
-                .map(|page| {
-                    let total = page.total_results;
-                    (
-                        page.collection.into_iter().filter_map(item).collect(),
-                        total,
-                    )
-                })
-                .unwrap_or_default()
+        let mut out = Found::default();
+        let (path, index, dest) = match kind {
+            SearchKind::People => {
+                let page =
+                    self.get::<Page<RawProfile>>(&format!("/search/users?q={query}&limit=12"))?;
+                out.people = page.collection.into_iter().filter_map(profile).collect();
+                out.totals[0] = page.total_results.or(Some(out.people.len() as u64));
+                return Ok(out);
+            }
+            SearchKind::Tracks => ("tracks", 1, &mut out.tracks),
+            SearchKind::Albums => ("albums", 2, &mut out.albums),
+            SearchKind::Playlists => ("playlists_without_albums", 3, &mut out.playlists),
         };
-        let (people, people_total) = self
-            .get::<Page<RawProfile>>(&format!("/search/users?q={query}&limit=12"))
-            .map(|page| {
-                let total = page.total_results;
-                (
-                    page.collection.into_iter().filter_map(profile).collect(),
-                    total,
-                )
-            })
-            .unwrap_or_default();
-        let (tracks, tracks_total) = listed("tracks", 24);
-        let (albums, albums_total) = listed("albums", 24);
-        let (playlists, playlists_total) = listed("playlists_without_albums", 24);
-        Found {
-            people,
-            tracks,
-            albums,
-            playlists,
-            totals: [people_total, tracks_total, albums_total, playlists_total],
-        }
+        let page = self.get::<Page<RawItem>>(&format!("/search/{path}?q={query}&limit=24"))?;
+        *dest = page.collection.into_iter().filter_map(item).collect();
+        out.totals[index] = page.total_results.or(Some(dest.len() as u64));
+        Ok(out)
     }
-
     fn items(&self, path: &str) -> Vec<Item> {
         self.get::<Page<RawItem>>(path)
             .map(|page| page.collection.into_iter().filter_map(item).collect())
@@ -1227,188 +1160,6 @@ impl Session {
         self.action(method, &format!("/me/playlist_reposts/{playlist}"), None)
     }
 
-    pub fn own_playlists(&self, me: u64) -> Vec<OwnPlaylist> {
-        let Ok(value) = self.get::<serde_json::Value>(&format!(
-            "/users/{me}/playlists_without_albums?limit=100"
-        )) else {
-            return Vec::new();
-        };
-        value["collection"]
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .take(200)
-                    .filter_map(|entry| {
-                        Some(OwnPlaylist {
-                            id: entry["id"].as_u64()?,
-                            title: clean(entry["title"].as_str()?, 120),
-                            count: entry["track_count"].as_u64().unwrap_or(0),
-                            tracks: entry["tracks"]
-                                .as_array()
-                                .map(|list| {
-                                    list.iter().take(500).filter_map(|track| track["id"].as_u64()).collect()
-                                })
-                                .unwrap_or_default(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn playlist_track_ids(&self, playlist: u64) -> Result<Vec<u64>, ApiError> {
-        let value: serde_json::Value = self.get(&format!("/playlists/{playlist}"))?;
-        Ok(value["tracks"]
-            .as_array()
-            .ok_or(ApiError::Format)?
-            .iter()
-            .take(500)
-            .filter_map(|track| track["id"].as_u64())
-            .collect())
-    }
-
-    pub fn add_to_playlist_action(&self, playlist: u64, source: &str, track: Option<u64>) -> Result<Action, ApiError> {
-        let adding: Vec<u64> = match track {
-            Some(track) => vec![track],
-            None => self
-                .playlist(source, false)?
-                .tracks
-                .iter()
-                .filter_map(|item| item.track_id)
-                .collect(),
-        };
-        let mut tracks = self.playlist_track_ids(playlist)?;
-        let before = tracks.len();
-        for id in adding {
-            if tracks.len() >= 500 {
-                break;
-            }
-            if !tracks.contains(&id) {
-                tracks.push(id);
-            }
-        }
-        if tracks.len() == before {
-            return Err(ApiError::Format);
-        }
-        self.playlist_tracks_action(playlist, &tracks)
-    }
-
-    pub fn remove_from_playlist_action(&self, playlist: u64, track: u64) -> Result<Action, ApiError> {
-        let mut tracks = self.playlist_track_ids(playlist)?;
-        let before = tracks.len();
-        tracks.retain(|id| *id != track);
-        if tracks.len() == before {
-            return Err(ApiError::Format);
-        }
-        self.playlist_tracks_action(playlist, &tracks)
-    }
-
-    pub fn conversations(&self, me: u64) -> Option<Vec<Conversation>> {
-        let value: serde_json::Value = self
-            .get(&format!("/users/{me}/conversations?limit=50"))
-            .ok()?;
-        Some(
-            value["collection"]
-                .as_array()?
-                .iter()
-                .take(50)
-                .filter_map(|entry| {
-                    let other = entry["users"]
-                        .as_array()?
-                        .iter()
-                        .find(|user| user["id"].as_u64().is_some_and(|id| id != me))?;
-                    let last = &entry["last_message"];
-                    Some(Conversation {
-                        other: other["id"].as_u64()?,
-                        name: clean(other["username"].as_str().unwrap_or_default(), 120),
-                        avatar: other["avatar_url"].as_str().and_then(artwork_url),
-                        last: clean(last["content"].as_str().unwrap_or_default(), 200),
-                        sent_at: clean(last["sent_at"].as_str().unwrap_or_default(), 40),
-                        mine: sender_id(&last["sender"]) == Some(me)
-                            || last["sender_urn"].as_str()
-                                == Some(format!("soundcloud:users:{me}").as_str()),
-                        read: entry["read"].as_bool().unwrap_or(true),
-                    })
-                })
-                .collect(),
-        )
-    }
-
-    pub fn messages(
-        &self,
-        me: u64,
-        other: u64,
-        offset: Option<&str>,
-    ) -> Option<(Vec<Message>, Option<String>)> {
-        let mut path = format!("/users/{me}/conversations/{other}/messages?limit=30");
-        if let Some(offset) = offset.filter(|offset| safe_cursor(offset)) {
-            path.push_str("&offset=");
-            path.push_str(offset);
-        }
-        let value: serde_json::Value = self.get(&path).ok()?;
-        let me_urn = format!("soundcloud:users:{me}");
-        let mut list: Vec<Message> = value["collection"]
-            .as_array()?
-            .iter()
-            .take(50)
-            .map(|entry| Message {
-                mine: sender_id(&entry["sender"]) == Some(me)
-                    || entry["sender_urn"].as_str() == Some(me_urn.as_str()),
-                content: clean_block(
-                    entry["content"].as_str().unwrap_or_default().to_owned(),
-                    4000,
-                ),
-                sent_at: clean(entry["sent_at"].as_str().unwrap_or_default(), 40),
-            })
-            .collect();
-        list.sort_by(|a, b| a.sent_at.cmp(&b.sent_at));
-        let next = value["next_href"]
-            .as_str()
-            .and_then(|href| href.split_once('?'))
-            .and_then(|(_, query)| {
-                query
-                    .split('&')
-                    .find_map(|pair| pair.strip_prefix("offset="))
-                    .map(str::to_owned)
-            })
-            .filter(|offset| safe_cursor(offset));
-        Some((list, next))
-    }
-
-    pub fn block_action(&self, user: u64, on: bool) -> Result<Action, ApiError> {
-        let path = format!("/me/mutings/soundcloud:users:{user}");
-        self.action(if on { "PUT" } else { "DELETE" }, &path, None)
-    }
-
-    pub fn blocked(&self) -> Option<HashSet<u64>> {
-        let value: serde_json::Value = self.get("/me/mutings/users/ids?limit=5000").ok()?;
-        let list = value.get("collection").unwrap_or(&value).as_array()?;
-        Some(list.iter().take(10_000).filter_map(serde_json::Value::as_u64).collect())
-    }
-
-    pub fn delete_conversation_action(&self, me: u64, other: u64) -> Result<Action, ApiError> {
-        self.action("DELETE", &format!("/users/{me}/conversations/{other}"), None)
-    }
-
-    pub fn read_conversation_action(&self, me: u64, other: u64) -> Result<Action, ApiError> {
-        let mut action = self.action(
-            "PUT",
-            &format!("/users/{me}/conversations/{other}"),
-            Some("read=true".to_owned()),
-        )?;
-        action.form = true;
-        Ok(action)
-    }
-
-    pub fn send_message_action(&self, me: u64, other: u64, text: &str) -> Result<Action, ApiError> {
-        let text: String = text.chars().take(4000).collect();
-        if text.trim().is_empty() {
-            return Err(ApiError::Format);
-        }
-        let body = serde_json::json!({ "contents": text }).to_string();
-        self.action("POST", &format!("/users/{me}/conversations/{other}"), Some(body))
-    }
-
     pub fn raw_entity(&self, playlist: bool, id: u64) -> Result<serde_json::Value, ApiError> {
         let kind = if playlist { "playlists" } else { "tracks" };
         self.get(&format!("/{kind}/{id}"))
@@ -1449,7 +1200,11 @@ impl Session {
         self.action("PUT", &path, Some(body))
     }
 
-    pub fn playlist_tracks_action(&self, playlist: u64, tracks: &[u64]) -> Result<Action, ApiError> {
+    pub fn playlist_tracks_action(
+        &self,
+        playlist: u64,
+        tracks: &[u64],
+    ) -> Result<Action, ApiError> {
         let body = serde_json::json!({ "playlist": { "tracks": tracks } }).to_string();
         self.action("PUT", &format!("/playlists/{playlist}"), Some(body))
     }
@@ -1620,7 +1375,7 @@ impl Session {
             )
             .header("Content-Type", "application/json")
             .send(body.to_string())
-            .map_err(|_| ApiError::Network)?;
+            .map_err(http::error)?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             Ok(())
@@ -1756,10 +1511,7 @@ impl Session {
         let mut url = soundcloud_link(url).ok_or(ApiError::Format)?;
         if url.starts_with("https://on.soundcloud.com/") {
             use ureq::ResponseExt;
-            let response = http::agent()
-                .get(&url)
-                .call()
-                .map_err(|_| ApiError::Network)?;
+            let response = http::agent().get(&url).call().map_err(http::error)?;
             url = soundcloud_link(&response.get_uri().to_string())
                 .filter(|target| target.starts_with("https://soundcloud.com/"))
                 .ok_or(ApiError::Format)?;
@@ -1796,26 +1548,10 @@ impl Session {
 
     fn request<T: DeserializeOwned>(&self, path: &str, client_id: &str) -> Result<T, ApiError> {
         let separator = if path.contains('?') { '&' } else { '?' };
-        let mut request = http::agent()
-            .get(format!(
-                "{API}{path}{separator}client_id={client_id}&app_locale=en"
-            ))
-            .header("Accept", "application/json")
-            .header("Origin", SITE)
-            .header("Referer", "https://soundcloud.com/");
-        if let Some(token) = &self.token {
-            request = request.header("Authorization", format!("OAuth {token}"));
-        }
-        let mut response = request.call().map_err(|err| match err {
-            ureq::Error::StatusCode(code) => ApiError::Status(code),
-            _ => ApiError::Network,
-        })?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(http::JSON_LIMIT)
-            .read_json()
-            .map_err(|_| ApiError::Format)
+        http::read_json(
+            &format!("{API}{path}{separator}client_id={client_id}&app_locale=en"),
+            self.token.as_deref(),
+        )
     }
 
     fn client_id(&self, stale: Option<&str>) -> Result<String, ApiError> {
@@ -1867,10 +1603,7 @@ fn find_client_id(script: &str) -> Option<String> {
 }
 
 fn fetch_text(url: &str, limit: u64) -> Result<String, ApiError> {
-    let mut response = http::agent()
-        .get(url)
-        .call()
-        .map_err(|_| ApiError::Network)?;
+    let mut response = http::agent().get(url).call().map_err(http::error)?;
     response
         .body_mut()
         .with_config()
@@ -2168,6 +1901,9 @@ pub enum PeopleKind {
     Likers,
 }
 
+fn continuation(href: Option<&str>, offset: Option<&str>) -> Option<String> {
+    next_offset(href).filter(|cursor| Some(cursor.as_str()) != offset)
+}
 fn next_offset(href: Option<&str>) -> Option<String> {
     href.and_then(|href| {
         href.split(['?', '&'])
@@ -2314,6 +2050,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ignore_repeated_or_invalid_page_cursors() {
+        assert_eq!(continuation(Some("/likes?offset=abc"), Some("abc")), None);
+        assert_eq!(
+            continuation(Some("/likes?offset=abc&limit=40"), Some("old")).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(continuation(Some("/likes?offset=bad/offset"), None), None);
+    }
+    #[test]
     fn only_sndcdn_images_pass() {
         assert!(allowed_image_host(
             "https://i1.sndcdn.com/artworks-x-large.jpg"
@@ -2457,7 +2202,9 @@ https://p.media-streaming.soundcloud.cloud/a/data001.m4s?x=1
         let profile = session.profile(user).unwrap();
         println!("profile followers={:?}", profile.followers);
         println!("user tracks {}", session.user_tab(user, Tab::Tracks).len());
-        let found = session.search("lofi beats");
+        let found = session
+            .search_section("lofi beats", SearchKind::Tracks)
+            .unwrap();
         println!(
             "search people={} tracks={} albums={} playlists={} totals={:?}",
             found.people.len(),

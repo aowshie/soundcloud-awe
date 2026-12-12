@@ -283,6 +283,10 @@ impl Audio {
         let _ = self.commands.send(Command::Seek(position_ms));
     }
 
+    pub fn reset_session(&self) {
+        self.web.take();
+        let _ = self.commands.send(Command::Stop);
+    }
     pub fn stop(&self) {
         let mut web = self.web.borrow_mut();
         web.parked = None;
@@ -776,6 +780,7 @@ impl Read for SegmentReader {
                         return Ok(0);
                     };
                     (0..FETCH_ATTEMPTS)
+                        .take_while(|_| !self.queue.cancelled())
                         .find_map(|_| api::fetch_media(&url))
                         .ok_or_else(|| io::Error::other("segment download failed"))?
                 }

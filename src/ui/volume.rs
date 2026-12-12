@@ -148,7 +148,7 @@ impl Root {
         self.settings.volume = Some(level);
         self.applied.volume = Some(level);
         let settings = self.settings.clone();
-        cx.background_spawn(async move { crate::settings::save_latest(settings) })
+        cx.background_spawn(crate::settings::save_latest(settings))
             .detach();
     }
 
@@ -343,10 +343,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> gpui::AnyElement {
                 .h(px(width))
         })
         .when(!vertical, |el| {
-            el.left(px(shift))
-                .top(px(jitter_y))
-                .w(px(width))
-                .h(px(HIT))
+            el.left(px(shift)).top(px(jitter_y)).w(px(width)).h(px(HIT))
         })
         .cursor_pointer()
         .on_hover(root.fades.hover_with(HOVER, GROW))

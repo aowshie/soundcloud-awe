@@ -667,9 +667,13 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         row(
             "icons/speaker_body.svg",
             tr("Vertical volume", "Вертикальная громкость"),
-            toggle("set-volume-vertical", s.volume_vertical, root, cx, |s, v| {
-                s.volume_vertical = v
-            }),
+            toggle(
+                "set-volume-vertical",
+                s.volume_vertical,
+                root,
+                cx,
+                |s, v| s.volume_vertical = v,
+            ),
         ),
     ];
     if s.content == Content::Limited {

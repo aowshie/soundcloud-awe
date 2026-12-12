@@ -19,8 +19,14 @@ pub fn save(token: &str) {
 }
 
 pub fn forget() {
-    if let Ok(entry) = keyring::Entry::new(SERVICE, USER) {
-        let _ = entry.delete_credential();
+    if !matches!(
+        keyring::Entry::new(SERVICE, USER).and_then(|entry| entry.delete_credential()),
+        Ok(()) | Err(keyring::Error::NoEntry)
+    ) {
+        crate::native::warn(
+            "Could not remove the saved sign-in. It may return on restart.",
+            "Не удалось удалить данные входа. После перезапуска аккаунт может восстановиться.",
+        );
     }
 }
 

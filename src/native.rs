@@ -61,12 +61,34 @@ pub fn show(hwnd: isize) {
     }
 }
 
-pub fn protect(hwnd: isize, on: bool) {
+pub fn change_streamer(
+    current: &mut bool,
+    previous: bool,
+    apply: impl FnOnce(bool) -> bool,
+) -> bool {
+    if *current == previous || apply(*current) {
+        true
+    } else {
+        *current = previous;
+        false
+    }
+}
+
+pub fn protect(hwnd: isize, on: bool) -> bool {
     unsafe {
-        let _ = SetWindowDisplayAffinity(
+        SetWindowDisplayAffinity(
             handle(hwnd),
             if on { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE },
-        );
+        )
+        .is_ok()
+    }
+}
+
+pub fn warn(en: &str, ru: &str) {
+    let text = windows::core::HSTRING::from(if crate::settings::russian() { ru } else { en });
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
+        let _ = MessageBoxW(None, &text, windows::core::w!("SoundCloud"), MB_ICONWARNING);
     }
 }
 
@@ -121,6 +143,21 @@ pub fn set_icon(hwnd: isize, icon: AppIcon) {
                     let _ = DestroyIcon(HICON(old as *mut _));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn failed_streamer_change_restores_confirmed_state() {
+        for previous in [false, true] {
+            let mut current = !previous;
+            assert!(!super::change_streamer(&mut current, previous, |_| false));
+            assert_eq!(current, previous);
+            current = !previous;
+            assert!(super::change_streamer(&mut current, previous, |_| true));
+            assert_ne!(current, previous);
         }
     }
 }

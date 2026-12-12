@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use gpui::{AnimationExt, Div, RenderImage, Rgba, SharedString, Stateful, div, prelude::*, px, svg};
+use gpui::{
+    AnimationExt, Div, RenderImage, Rgba, SharedString, Stateful, div, prelude::*, px, svg,
+};
 
 use super::{Root, artwork};
 use crate::theme;
@@ -16,7 +18,13 @@ pub fn glyph(playing: bool, loading: bool, size: f32, color: Rgba, press: f32) -
         .into_any_element()
 }
 
-fn glyph_icon(playing: bool, loading: bool, size: f32, color: Rgba, press: f32) -> gpui::AnyElement {
+fn glyph_icon(
+    playing: bool,
+    loading: bool,
+    size: f32,
+    color: Rgba,
+    press: f32,
+) -> gpui::AnyElement {
     if loading {
         return svg()
             .path("icons/spinner.svg")

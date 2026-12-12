@@ -3,9 +3,9 @@ use gpui::{
     svg,
 };
 
+use super::peek::Peekable;
 use super::{Page, People, Root, ago, artwork, glass, heading, side};
 use crate::api::{Notice, Notification};
-use super::peek::Peekable;
 use crate::theme;
 
 const AVATAR: f32 = 48.;

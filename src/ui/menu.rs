@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, Point,
-    AnimationExt, SharedString, Window, div, prelude::*, px, svg,
+    AnimationExt, AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Window, div, prelude::*, px, svg,
 };
 
 use super::Root;
@@ -47,7 +47,12 @@ impl Root {
                 .filter(|view| view.key == key)
                 .and_then(|view| view.detail.as_ref())
                 .filter(|detail| me.is_some() && detail.item.user_id == me)
-                .filter(|detail| detail.tracks.iter().any(|entry| entry.track_id == Some(track)))
+                .filter(|detail| {
+                    detail
+                        .tracks
+                        .iter()
+                        .any(|entry| entry.track_id == Some(track))
+                })
                 .and_then(|detail| api::playlist_number(&detail.item.id)),
             _ => None,
         };
@@ -73,6 +78,7 @@ impl Root {
             return;
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -80,6 +86,9 @@ impl Root {
                 .await;
             if let Some((tracks, sets)) = found {
                 this.update(cx, |this, cx| {
+                    if !this.same_session(&origin) {
+                        return;
+                    }
                     this.reposted = tracks;
                     this.reposted_sets = sets;
                     cx.notify();
@@ -99,12 +108,16 @@ impl Root {
         }
         self.own_loading = true;
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
                 .spawn(async move { session.own_playlists(me) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 this.own_loading = false;
                 this.own_playlists = Some(found);
                 cx.notify();
@@ -117,7 +130,9 @@ impl Root {
     pub fn item_reposted(&self, item: &Item) -> bool {
         match item.track_id {
             Some(track) => self.reposted.contains(&track),
-            None => api::playlist_number(&item.id).is_some_and(|id| self.reposted_sets.contains(&id)),
+            None => {
+                api::playlist_number(&item.id).is_some_and(|id| self.reposted_sets.contains(&id))
+            }
         }
     }
 
@@ -127,12 +142,17 @@ impl Root {
             return;
         }
         let on = !self.item_reposted(&item);
-        let key = item.track_id.map(|id| (true, id)).or_else(|| {
-            api::playlist_number(&item.id).map(|id| (false, id))
-        });
+        let key = item
+            .track_id
+            .map(|id| (true, id))
+            .or_else(|| api::playlist_number(&item.id).map(|id| (false, id)));
         let Some((track, id)) = key else {
             return;
         };
+        let key = format!("repost:{track}:{id}");
+        if !self.pending_actions.insert(key.clone()) {
+            return;
+        }
         let apply = move |this: &mut Root, value: bool| {
             let set = if track {
                 &mut this.reposted
@@ -162,6 +182,7 @@ impl Root {
             window.bounds(),
             cx,
             move |this, done, _| {
+                this.pending_actions.remove(&key);
                 if !done {
                     apply(this, !on);
                 }
@@ -172,6 +193,7 @@ impl Root {
     fn play_next(&mut self, item: Item, cx: &mut Context<Self>) {
         if item.track_id.is_none() {
             let session = self.session.clone();
+            let origin = session.clone();
             let urn = item.id.clone();
             cx.spawn(async move |this, cx| {
                 let found = cx
@@ -179,7 +201,13 @@ impl Root {
                     .spawn(async move { session.playlist(&urn, false) })
                     .await;
                 if let Ok(detail) = found {
-                    this.update(cx, |this, cx| this.queue_next(detail.tracks, cx)).ok();
+                    this.update(cx, |this, cx| {
+                        if !this.same_session(&origin) {
+                            return;
+                        }
+                        this.queue_next(detail.tracks, cx)
+                    })
+                    .ok();
                 }
             })
             .detach();
@@ -189,7 +217,10 @@ impl Root {
     }
 
     fn queue_next(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
-        let items: Vec<Item> = items.into_iter().filter(|item| item.track_id.is_some()).collect();
+        let items: Vec<Item> = items
+            .into_iter()
+            .filter(|item| item.track_id.is_some())
+            .collect();
         if items.is_empty() {
             return;
         }
@@ -197,7 +228,11 @@ impl Root {
             Some(now) if !now.queue.is_empty() => {
                 let mut at = (now.index + 1).min(now.queue.len());
                 for item in items {
-                    if now.queue.get(now.index).is_some_and(|playing| playing.id == item.id) {
+                    if now
+                        .queue
+                        .get(now.index)
+                        .is_some_and(|playing| playing.id == item.id)
+                    {
                         continue;
                     }
                     if let Some(found) = now
@@ -232,11 +267,12 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.playlist_writes.insert(playlist) {
+            return;
+        }
         let stamp = self.menu.as_ref().map(|menu| menu.stamp);
         if let Some(menu) = self.menu.as_mut() {
-            if !menu.pending.insert(playlist) {
-                return;
-            }
+            menu.pending.insert(playlist);
             cx.notify();
         }
         let track = source.track_id;
@@ -249,13 +285,23 @@ impl Root {
             window.bounds(),
             cx,
             move |this, done, cx| {
+                this.playlist_writes.remove(&playlist);
+                if !done {
+                    this.own_playlists = None;
+                    this.playlist_changed(playlist, cx);
+                    crate::native::warn(
+                        "Playlist update failed. Check the track count and reload.",
+                        "Не удалось обновить плейлист. Проверьте число треков и обновите страницу.",
+                    );
+                }
                 if let Some(menu) = this.menu.as_mut().filter(|menu| Some(menu.stamp) == stamp) {
                     menu.pending.remove(&playlist);
                 }
                 if done {
                     match (track, this.own_playlists.as_mut()) {
                         (Some(track), Some(list)) => {
-                            if let Some(entry) = list.iter_mut().find(|entry| entry.id == playlist) {
+                            if let Some(entry) = list.iter_mut().find(|entry| entry.id == playlist)
+                            {
                                 if remove {
                                     entry.tracks.retain(|id| *id != track);
                                     entry.count = entry.count.saturating_sub(1);
@@ -278,7 +324,9 @@ impl Root {
         let Some(track) = item.track_id else {
             return;
         };
-        let page = self.playlist_page(&format!("soundcloud:system-playlists:track-stations:{track}"));
+        let page = self.playlist_page(&format!(
+            "soundcloud:system-playlists:track-stations:{track}"
+        ));
         self.open(page, cx);
     }
 
@@ -487,13 +535,19 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             Some(list) if list.is_empty() => rows.push(note(crate::i18n::tr("No playlists yet"))),
             Some(list) => {
                 let own = api::playlist_number(&item.id);
-                for entry in list.iter().filter(|entry| Some(entry.id) != own).take(LIST_MAX) {
+                for entry in list
+                    .iter()
+                    .filter(|entry| Some(entry.id) != own)
+                    .take(LIST_MAX)
+                {
                     let key = SharedString::from(format!("menu-list-{}-{}", menu.stamp, entry.id));
                     let hover = root.fades.value(&key);
                     let playlist = entry.id;
                     let source = item.clone();
                     let busy = menu.pending.contains(&playlist);
-                    let inside = item.track_id.is_some_and(|track| entry.tracks.contains(&track));
+                    let inside = item
+                        .track_id
+                        .is_some_and(|track| entry.tracks.contains(&track));
                     rows.push(
                         root.fades
                             .pressable(div().id(key.clone()), &key)
@@ -512,7 +566,13 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                                 cx.stop_propagation();
                                 this.change_playlist(playlist, source.clone(), inside, window, cx)
                             }))
-                            .child(div().flex_1().min_w_0().truncate().child(entry.title.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(entry.title.clone()),
+                            )
                             .child(
                                 div()
                                     .flex_none()
@@ -528,17 +588,26 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                                             .text_color(theme::fg_2())
                                             .with_animation(
                                                 "menu-busy",
-                                                gpui::Animation::new(Duration::from_millis(900)).repeat(),
+                                                gpui::Animation::new(Duration::from_millis(900))
+                                                    .repeat(),
                                                 |svg, delta| {
-                                                    svg.with_transformation(gpui::Transformation::rotate(
-                                                        gpui::radians(delta * std::f32::consts::TAU),
-                                                    ))
+                                                    svg.with_transformation(
+                                                        gpui::Transformation::rotate(
+                                                            gpui::radians(
+                                                                delta * std::f32::consts::TAU,
+                                                            ),
+                                                        ),
+                                                    )
                                                 },
                                             )
                                             .into_any_element()
                                     } else if inside {
                                         svg()
-                                            .path(if hover > 0.5 { "icons/close.svg" } else { "icons/check.svg" })
+                                            .path(if hover > 0.5 {
+                                                "icons/close.svg"
+                                            } else {
+                                                "icons/check.svg"
+                                            })
                                             .size(px(14.))
                                             .text_color(theme::fg())
                                             .into_any_element()
@@ -598,4 +667,3 @@ fn note(text: &'static str) -> AnyElement {
         .child(text)
         .into_any_element()
 }
-

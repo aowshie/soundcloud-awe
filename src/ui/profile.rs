@@ -272,6 +272,7 @@ impl Root {
         }
         let me = editor.user;
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_DELAY).await;
             let current = |this: &Root| {
@@ -289,6 +290,9 @@ impl Root {
                 .spawn(async move { session.permalink_free(&probe, me) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 if let Some(editor) = this
                     .profile
                     .editor
@@ -371,12 +375,16 @@ impl Root {
     fn after_profile_change(&mut self, user: u64, cx: &mut Context<Self>) {
         self.load_user(user, true, cx);
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let me = cx
                 .background_executor()
                 .spawn(async move { session.me().ok() })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 if let Some(me) = me {
                     this.library.avatar = me.avatar;
                     this.fetch_images(cx);
@@ -395,6 +403,7 @@ impl Root {
         let Some(user) = self.library.user_id else {
             return;
         };
+        let origin = self.session.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -409,9 +418,14 @@ impl Root {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            this.update(cx, |this, cx| match kind {
-                Upload::Avatar => this.upload_image(kind, user, path, parent, cx),
-                Upload::Banner => this.open_cropper(user, path, cx),
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                match kind {
+                    Upload::Avatar => this.upload_image(kind, user, path, parent, cx),
+                    Upload::Banner => this.open_cropper(user, path, cx),
+                }
             })
             .ok();
         })
@@ -426,6 +440,7 @@ impl Root {
         parent: gpui::Bounds<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
+        let origin = self.session.clone();
         self.profile.upload = Some(kind);
         self.profile.note = None;
         cx.notify();
@@ -441,12 +456,19 @@ impl Root {
                 })
                 .await;
             let Some(prepared) = prepared else {
-                this.update(cx, |this, cx| this.uploaded(kind, user, false, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    if this.same_session(&origin) {
+                        this.uploaded(kind, user, false, cx)
+                    }
+                })
+                .ok();
                 return;
             };
             let encoded = base64::engine::general_purpose::STANDARD.encode(prepared);
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 this.perform(
                     move |session| session.avatar_action(encoded),
                     parent,
@@ -460,6 +482,7 @@ impl Root {
     }
 
     fn open_cropper(&mut self, user: u64, path: PathBuf, cx: &mut Context<Self>) {
+        let origin = self.session.clone();
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -474,6 +497,9 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let Some((source, preview)) = loaded else {
                     this.profile_note("Couldn't upload the image.", cx);
                     return;
@@ -528,6 +554,7 @@ impl Root {
         self.profile.note = None;
         cx.notify();
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let uploaded = cx
                 .background_executor()
@@ -543,14 +570,19 @@ impl Root {
                     session.upload_banner(&jpeg).ok()
                 })
                 .await;
-            this.update(cx, |this, cx| match uploaded {
-                Some(url) => this.perform(
-                    move |session| session.banner_action(&url),
-                    parent,
-                    cx,
-                    move |this, ok, cx| this.uploaded(kind, user, ok, cx),
-                ),
-                None => this.uploaded(kind, user, false, cx),
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                match uploaded {
+                    Some(url) => this.perform(
+                        move |session| session.banner_action(&url),
+                        parent,
+                        cx,
+                        move |this, ok, cx| this.uploaded(kind, user, ok, cx),
+                    ),
+                    None => this.uploaded(kind, user, false, cx),
+                }
             })
             .ok();
         })

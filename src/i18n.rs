@@ -19,18 +19,34 @@ pub fn tr(text: &'static str) -> &'static str {
         "Offline listening" => "Офлайн-прослушивание",
         "Include in RSS feed" => "Включать в RSS",
         "Display embed code" => "Показывать код встраивания",
-        "This track will be available for direct download in the original format it was uploaded." => "Трек можно будет скачать в исходном формате.",
-        "This track can be played on devices without an internet connection." => "Трек можно слушать без интернета.",
-        "This track will be included in your RSS feed if it is public." => "Публичный трек попадёт в ваш RSS.",
-        "This track's embedded-player code will be displayed publicly." => "Код плеера для встраивания будет виден всем.",
-        "This track will be playable outside of SoundCloud and its apps." => "Трек можно будет слушать вне SoundCloud.",
+        "This track will be available for direct download in the original format it was uploaded." => {
+            "Трек можно будет скачать в исходном формате."
+        }
+        "This track can be played on devices without an internet connection." => {
+            "Трек можно слушать без интернета."
+        }
+        "This track will be included in your RSS feed if it is public." => {
+            "Публичный трек попадёт в ваш RSS."
+        }
+        "This track's embedded-player code will be displayed publicly." => {
+            "Код плеера для встраивания будет виден всем."
+        }
+        "This track will be playable outside of SoundCloud and its apps." => {
+            "Трек можно будет слушать вне SoundCloud."
+        }
         "Track preview" => "Превью трека",
         "Current Preview" => "Текущее превью",
-        "Select the 20 second excerpt of your track that you'd like to use as your track preview for artist shortcuts." => "Выберите 20-секундный фрагмент трека для превью в шорткатах артиста.",
-        "Editing the caption doesn't post the track again." => "Изменение подписи не публикует трек повторно.",
+        "Select the 20 second excerpt of your track that you'd like to use as your track preview for artist shortcuts." => {
+            "Выберите 20-секундный фрагмент трека для превью в шорткатах артиста."
+        }
+        "Editing the caption doesn't post the track again." => {
+            "Изменение подписи не публикует трек повторно."
+        }
         "Anyone will be able to listen to this track." => "Трек смогут слушать все.",
         "Anyone will be able to listen to this playlist." => "Плейлист смогут слушать все.",
-        "Only you and people you share a secret link with can listen." => "Слушать можете только вы и те, кому вы дали секретную ссылку.",
+        "Only you and people you share a secret link with can listen." => {
+            "Слушать можете только вы и те, кому вы дали секретную ссылку."
+        }
         "Block" => "Заблокировать",
         "Unblock" => "Разблокировать",
         "Delete" => "Удалить",

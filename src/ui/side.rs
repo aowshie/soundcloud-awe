@@ -1,10 +1,10 @@
 use gpui::{ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px, svg};
 
 use super::feed::{compact, link_text};
+use super::peek::Peekable;
 use super::player::button;
 use super::{List, Page, Root, ago, artwork};
 use crate::api::{Item, Profile, UserComment};
-use super::peek::Peekable;
 use crate::theme;
 
 pub const WIDTH: f32 = 320.;
@@ -434,7 +434,9 @@ pub fn faces(
                 .cursor_pointer()
                 .opacity(root.fades.dim(&key))
                 .peek(id, key.clone(), root, cx)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open(Page::User(id), cx)),
+                )
                 .child(artwork(
                     root.image(person.avatar.as_ref(), FACE),
                     FACE - 4.,

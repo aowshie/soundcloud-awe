@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FontWeight, 
-    SharedString, Window, canvas, div, prelude::*, px, svg,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, SharedString, Window, canvas, div,
+    prelude::*, px, svg,
 };
 
 use super::input::TextInput;
@@ -18,6 +18,7 @@ const AVATAR: f32 = 44.;
 const MESSAGE_MAX: usize = 4000;
 
 pub struct Thread {
+    failed: bool,
     other: u64,
     messages: Option<Vec<Message>>,
     next: Option<String>,
@@ -32,7 +33,9 @@ pub struct Chat {
     pub hovered: Rc<Cell<bool>>,
     thread: Option<Thread>,
     input: Option<Entity<TextInput>>,
-    sending: bool,
+    drafts: std::collections::HashMap<u64, Entity<TextInput>>,
+    sending: std::collections::HashSet<u64>,
+    inbox_failed: bool,
     failed: bool,
     scroll: super::scroll::Smooth,
     stick: Rc<Cell<bool>>,
@@ -78,13 +81,18 @@ impl Root {
         }
         self.chat.loading = true;
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
                 .spawn(async move { session.conversations(me) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 this.chat.loading = false;
+                this.chat.inbox_failed = found.is_none();
                 if let Some(mut list) = found {
                     if let Some(open) = this.chat.thread.as_ref().map(|thread| thread.other)
                         && matches!(this.page, Page::Messages(id) if id == open)
@@ -92,7 +100,10 @@ impl Root {
                     {
                         entry.read = true;
                     }
-                    let avatars = list.iter().filter_map(|entry| entry.avatar.clone()).collect();
+                    let avatars = list
+                        .iter()
+                        .filter_map(|entry| entry.avatar.clone())
+                        .collect();
                     this.chat.list = Some(list);
                     this.request_images(avatars, cx);
                 }
@@ -111,23 +122,26 @@ impl Root {
         if other == 0 {
             return;
         }
-        let input = self
-            .chat
-            .input
-            .get_or_insert_with(|| {
-                cx.new(|cx| TextInput::new(crate::i18n::tr("Write a message"), MESSAGE_MAX, cx))
-            })
-            .clone();
         if self.chat.thread.as_ref().map(|thread| thread.other) != Some(other) {
+            if let (Some(thread), Some(input)) = (&self.chat.thread, self.chat.input.take())
+                && !input.read(cx).text().is_empty()
+            {
+                self.chat.drafts.insert(thread.other, input);
+            }
+            self.chat.input = Some(self.chat.drafts.remove(&other).unwrap_or_else(|| {
+                cx.new(|cx| TextInput::new(crate::i18n::tr("Write a message"), MESSAGE_MAX, cx))
+            }));
             self.chat.thread = Some(Thread {
                 other,
                 messages: None,
                 next: None,
                 more: false,
+                failed: false,
             });
             self.chat.failed = false;
             self.chat.anchor.set(None);
-            input.update(cx, |input, cx| input.set_text("", cx));
+            self.chat.requested.set(false);
+            self.lazy.borrow_mut().remove("chat");
         }
         self.load_thread(other, None, cx);
     }
@@ -145,18 +159,27 @@ impl Root {
         };
         let older = offset.is_some();
         if older {
-            match self.chat.thread.as_mut().filter(|thread| thread.other == other) {
+            match self
+                .chat
+                .thread
+                .as_mut()
+                .filter(|thread| thread.other == other)
+            {
                 Some(thread) if !thread.more => thread.more = true,
                 _ => return,
             }
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
                 .spawn(async move { session.messages(me, other, offset.as_deref()) })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let Some(thread) = this
                     .chat
                     .thread
@@ -169,6 +192,7 @@ impl Root {
                     thread.more = false;
                     this.chat.requested.set(false);
                 }
+                thread.failed = found.is_none();
                 let Some((page, next)) = found else {
                     cx.notify();
                     return;
@@ -180,14 +204,13 @@ impl Root {
                         *messages = merged;
                     }
                     thread.next = next;
-                    this.chat.anchor.set(Some(f32::from(this.chat.scroll.handle.max_offset().y)));
+                    this.chat
+                        .anchor
+                        .set(Some(f32::from(this.chat.scroll.handle.max_offset().y)));
                     this.chat.requested.set(false);
                 } else {
-                    let first = thread.messages.is_none();
                     thread.messages = Some(page);
-                    if first || thread.next.is_none() {
-                        thread.next = next;
-                    }
+                    thread.next = next;
                     this.chat.stick.set(true);
                 }
                 if let Some(entry) = this
@@ -207,7 +230,11 @@ impl Root {
     }
 
     fn resolve_links(&mut self, cx: &mut Context<Self>) {
-        let Some(messages) = self.chat.thread.as_ref().and_then(|thread| thread.messages.as_ref())
+        let Some(messages) = self
+            .chat
+            .thread
+            .as_ref()
+            .and_then(|thread| thread.messages.as_ref())
         else {
             return;
         };
@@ -231,6 +258,7 @@ impl Root {
             self.chat.links.insert(link.clone(), Link::Loading);
         }
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -247,10 +275,9 @@ impl Root {
                                     .playlist(&urn, false)
                                     .map(|detail| Link::Item(detail.item))
                                     .unwrap_or(Link::Failed),
-                                Ok(Resolved::User(id)) => session
-                                    .profile(id)
-                                    .map(Link::User)
-                                    .unwrap_or(Link::Failed),
+                                Ok(Resolved::User(id)) => {
+                                    session.profile(id).map(Link::User).unwrap_or(Link::Failed)
+                                }
                                 Err(_) => Link::Failed,
                             };
                             (link, resolved)
@@ -259,6 +286,9 @@ impl Root {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
                 let mut images = Vec::new();
                 for (link, resolved) in found {
                     match &resolved {
@@ -282,6 +312,7 @@ impl Root {
         }
         self.chat.blocked = Some(Default::default());
         let session = self.session.clone();
+        let origin = session.clone();
         cx.spawn(async move |this, cx| {
             let found = cx
                 .background_executor()
@@ -289,6 +320,9 @@ impl Root {
                 .await;
             if let Some(found) = found {
                 this.update(cx, |this, cx| {
+                    if !this.same_session(&origin) {
+                        return;
+                    }
                     this.chat.blocked = Some(found);
                     cx.notify();
                 })
@@ -346,7 +380,12 @@ impl Root {
                     if let Some(list) = this.chat.list.as_mut() {
                         list.retain(|entry| entry.other != other);
                     }
-                    if this.chat.thread.as_ref().is_some_and(|thread| thread.other == other) {
+                    if this
+                        .chat
+                        .thread
+                        .as_ref()
+                        .is_some_and(|thread| thread.other == other)
+                    {
                         this.chat.thread = None;
                     }
                     if this.page == Page::Messages(other) {
@@ -404,10 +443,11 @@ impl Root {
         };
         let other = thread.other;
         let text = input.read(cx).text().trim().to_owned();
-        if text.is_empty() || self.chat.sending {
+        if text.is_empty() || !self.chat.sending.insert(other) {
             return;
         }
-        self.chat.sending = true;
+        let revision = input.read(cx).revision;
+        let submitted = input.clone();
         self.chat.failed = false;
         cx.notify();
         let sent = text.clone();
@@ -416,15 +456,31 @@ impl Root {
             window.bounds(),
             cx,
             move |this, ok, cx| {
-                this.chat.sending = false;
-                if ok {
-                    if let Some(input) = this.chat.input.as_ref() {
-                        input.update(cx, |input, cx| input.set_text("", cx));
+                this.chat.sending.remove(&other);
+                if ok && submitted.read(cx).revision == revision {
+                    submitted.update(cx, |input, cx| input.set_text("", cx));
+                }
+                if this
+                    .chat
+                    .thread
+                    .as_ref()
+                    .is_none_or(|thread| thread.other != other)
+                {
+                    if ok {
+                        this.load_conversations(cx);
                     }
+                    cx.notify();
+                    return;
+                }
+                if ok {
                     if let Some(Thread {
                         messages: Some(messages),
                         ..
-                    }) = this.chat.thread.as_mut().filter(|thread| thread.other == other)
+                    }) = this
+                        .chat
+                        .thread
+                        .as_mut()
+                        .filter(|thread| thread.other == other)
                     {
                         messages.push(Message {
                             mine: true,
@@ -550,16 +606,37 @@ fn conversation_row(
         .into_any_element()
 }
 
+fn retry(other: Option<u64>, cx: &mut Context<Root>) -> AnyElement {
+    div()
+        .id("messages-retry")
+        .cursor_pointer()
+        .text_color(theme::fg())
+        .child(crate::i18n::tr("Try again"))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if let Some(id) = other {
+                let offset = this.chat.thread.as_ref().and_then(|t| t.next.clone());
+                this.load_thread(id, offset, cx)
+            } else {
+                this.load_conversations(cx)
+            }
+        }))
+        .into_any_element()
+}
 pub fn popup(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     let target = if root.chat.popup { 1. } else { 0. };
-    root.fades
-        .tween("chat-popup", target, std::time::Duration::from_millis(180), 0.);
+    root.fades.tween(
+        "chat-popup",
+        target,
+        std::time::Duration::from_millis(180),
+        0.,
+    );
     let shown = root.fades.value_or("chat-popup", 0.);
     if !root.chat.popup && shown < 0.01 {
         return None;
     }
     let hovered = root.chat.hovered.clone();
     let body: AnyElement = match root.chat.list.as_ref() {
+        None if root.chat.inbox_failed => retry(None, cx),
         Some(list) if !list.is_empty() => div()
             .flex()
             .flex_col()
@@ -652,21 +729,15 @@ pub enum Link {
 }
 
 pub fn sc_link(text: &str) -> Option<&str> {
-    text.split_whitespace()
-        .find(|word| {
-            word.len() <= 512
-                && (word.starts_with("https://soundcloud.com/")
-                    || word.starts_with("https://on.soundcloud.com/")
-                    || word.starts_with("https://m.soundcloud.com/"))
-        })
+    text.split_whitespace().find(|word| {
+        word.len() <= 512
+            && (word.starts_with("https://soundcloud.com/")
+                || word.starts_with("https://on.soundcloud.com/")
+                || word.starts_with("https://m.soundcloud.com/"))
+    })
 }
 
-fn link_card(
-    index: usize,
-    link: &Link,
-    root: &Root,
-    cx: &mut Context<Root>,
-) -> Option<AnyElement> {
+fn link_card(index: usize, link: &Link, root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     const ART: f32 = 52.;
     let key = SharedString::from(format!("chat-card-{index}"));
     let hover = root.fades.value(&key);
@@ -708,7 +779,11 @@ fn link_card(
                             .size(px(ART))
                             .rounded_full()
                             .overflow_hidden()
-                            .child(artwork(root.image(profile.avatar.as_ref(), ART), ART, ART / 2.)),
+                            .child(artwork(
+                                root.image(profile.avatar.as_ref(), ART),
+                                ART,
+                                ART / 2.,
+                            )),
                     )
                     .child(
                         div()
@@ -764,7 +839,7 @@ fn link_card(
                 if current {
                     this.toggle(cx);
                 } else if chosen.track_id.is_some() {
-                    this.play(&[chosen.clone()], 0, cx);
+                    this.play(std::slice::from_ref(&chosen), 0, cx);
                 } else {
                     this.play_set(chosen.clone(), cx);
                 }
@@ -772,9 +847,9 @@ fn link_card(
             Some(
                 super::menu::context(base(key), item, cx)
                     .when_some(page, |el, page| {
-                        el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.open(page, cx)
-                        }))
+                        el.on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.open(page, cx)),
+                        )
                     })
                     .child(art)
                     .child(
@@ -844,7 +919,9 @@ fn bubble(
             .size(px(FACE))
             .rounded_full()
             .overflow_hidden()
-            .when(shown, |el| el.child(artwork(root.image(url, FACE), FACE, FACE / 2.)))
+            .when(shown, |el| {
+                el.child(artwork(root.image(url, FACE), FACE, FACE / 2.))
+            })
     });
     let body = div()
         .id(key.clone())
@@ -875,7 +952,12 @@ fn bubble(
                         el.underline()
                             .text_color(theme::mix(theme::fg_2(), theme::fg(), hover))
                     })
-                    .children(message.content.lines().map(|line| div().child(line.to_owned()))),
+                    .children(
+                        message
+                            .content
+                            .lines()
+                            .map(|line| div().child(line.to_owned())),
+                    ),
             )
         })
         .children(card)
@@ -921,13 +1003,13 @@ fn action_pill(
         .font_weight(FontWeight::SEMIBOLD)
         .bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
         .text_color(if danger {
-            gpui::rgb(0xff6b5e).into()
+            gpui::rgb(0xff6b5e)
         } else {
             theme::mix(theme::fg_2(), theme::fg(), hover)
         })
         .on_hover(root.fades.hover(id))
         .child(svg().path(icon).size(px(14.)).text_color(if danger {
-            gpui::rgb(0xff6b5e).into()
+            gpui::rgb(0xff6b5e)
         } else {
             theme::mix(theme::icon(), theme::icon_hover(), hover)
         }))
@@ -964,24 +1046,24 @@ fn header(other: u64, name: String, root: &Root, cx: &mut Context<Root>) -> impl
                 .rounded_full()
                 .overflow_hidden()
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.open(Page::User(other), cx)
-                }))
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open(Page::User(other), cx)
+                    }),
+                )
                 .child(artwork(root.image(avatar.as_ref(), FACE), FACE, FACE / 2.)),
         )
-        .child(
-            div().flex_1().min_w_0().child(super::feed::link_text(
-                "chat-name".into(),
-                name,
-                Some(Page::User(other)),
-                17.,
-                22.,
-                theme::fg(),
-                true,
-                root,
-                cx,
-            )),
-        )
+        .child(div().flex_1().min_w_0().child(super::feed::link_text(
+            "chat-name".into(),
+            name,
+            Some(Page::User(other)),
+            17.,
+            22.,
+            theme::fg(),
+            true,
+            root,
+            cx,
+        )))
         .child(
             action_pill(
                 "chat-block",
@@ -1035,6 +1117,7 @@ pub fn page(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .flex_col()
         .gap(px(2.))
         .children(match root.chat.list.as_ref() {
+            None if root.chat.inbox_failed => vec![retry(None, cx)],
             Some(list) if !list.is_empty() => list
                 .iter()
                 .enumerate()
@@ -1064,12 +1147,13 @@ pub fn page(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .map(|entry| entry.name.clone())
                 .unwrap_or_default();
             let send_hover = root.fades.value("chat-send");
-            let sending = root.chat.sending;
+            let sending = root.chat.sending.contains(&other);
             if root.chat.stick.get() {
                 root.chat.scroll.stop();
                 root.chat.scroll.handle.scroll_to_bottom();
             }
             if thread.next.is_some()
+                && !thread.failed
                 && !thread.more
                 && thread.messages.is_some()
                 && !root.chat.stick.get()
@@ -1099,6 +1183,7 @@ pub fn page(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .absolute()
             .size_0();
             let messages: Vec<AnyElement> = match thread.messages.as_ref() {
+                None if thread.failed => vec![],
                 None => vec![
                     div()
                         .text_color(theme::fg_3())
@@ -1112,14 +1197,28 @@ pub fn page(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .as_ref()
                         .and_then(|list| list.iter().find(|entry| entry.other == thread.other))
                         .and_then(|entry| entry.avatar.as_ref());
-                    list.iter()
-                        .enumerate()
-                        .map(|(index, message)| {
-                            let last = list.get(index + 1).is_none_or(|next| next.mine);
-                            let avatar = (!message.mine).then_some((last, face));
-                            bubble(index, message, avatar, root, cx)
-                        })
-                        .collect()
+                    let mut row = |index: usize| {
+                        let message = &list[index];
+                        let last = list.get(index + 1).is_none_or(|next| next.mine);
+                        let avatar = (!message.mine).then_some((last, face));
+                        bubble(index, message, avatar, root, cx)
+                    };
+                    if list.len() > 100 {
+                        let keys = (0..list.len())
+                            .map(|index| SharedString::from((list.len() - index).to_string()))
+                            .collect();
+                        vec![super::lazy::list(
+                            &root.lazy,
+                            "chat",
+                            &root.chat.scroll.handle,
+                            keys,
+                            60.,
+                            8.,
+                            row,
+                        )]
+                    } else {
+                        (0..list.len()).map(&mut row).collect()
+                    }
                 }
             };
             div()
@@ -1139,30 +1238,31 @@ pub fn page(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .flex_1()
                         .min_h_0()
                         .child(
-                    div()
-                        .id("chat-scroll")
-                        .relative()
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&root.chat.scroll.handle)
-                        .child(probe)
-                        .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.))
-                                .when(thread.more, |el| {
-                                    el.child(
-                                        div()
-                                            .flex()
-                                            .justify_center()
-                                            .text_size(px(12.))
-                                            .text_color(theme::fg_3())
-                                            .child(crate::i18n::tr("Loading\u{2026}")),
-                                    )
-                                })
-                                .children(messages),
-                        ),
+                                .id("chat-scroll")
+                                .relative()
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&root.chat.scroll.handle)
+                                .child(probe)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(8.))
+                                        .when(thread.more, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .justify_center()
+                                                    .text_size(px(12.))
+                                                    .text_color(theme::fg_3())
+                                                    .child(crate::i18n::tr("Loading\u{2026}")),
+                                            )
+                                        })
+                                        .when(thread.failed, |el| el.child(retry(Some(other), cx)))
+                                        .children(messages),
+                                ),
                         )
                         .child(root.chat.scroll.driver()),
                 )
@@ -1233,7 +1333,12 @@ pub fn page(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .rounded(px(16.))
             .bg(theme::glass())
             .text_color(theme::fg_3())
-            .child(svg().path("icons/mail.svg").size(px(28.)).text_color(theme::fg_3()))
+            .child(
+                svg()
+                    .path("icons/mail.svg")
+                    .size(px(28.))
+                    .text_color(theme::fg_3()),
+            )
             .child(crate::i18n::tr("Select a conversation"))
             .into_any_element(),
     };

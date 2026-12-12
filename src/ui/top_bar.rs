@@ -32,16 +32,7 @@ pub fn render(
     let left = root.settings.titlebar.buttons_side == crate::settings::Side::Left;
     let room = if left { 12. } else { 96. };
     let split = root.bar_split();
-    let account = account(
-        account_state,
-        room,
-        fades,
-        root.bell_hovered.clone(),
-        root.chat.hovered.clone(),
-        root.chat.unread(),
-        split,
-        cx,
-    );
+    let account = account(account_state, room, root, split, cx);
     let controls = window_controls(
         window,
         fades,
@@ -360,13 +351,14 @@ fn settings_button(fades: &Fades, cx: &mut Context<Root>) -> gpui::Stateful<gpui
 fn account(
     account: Account,
     room: f32,
-    fades: &Fades,
-    bell: std::rc::Rc<std::cell::Cell<bool>>,
-    mail: std::rc::Rc<std::cell::Cell<bool>>,
-    unread: bool,
+    root: &Root,
     split: bool,
     cx: &mut Context<Root>,
 ) -> AnyElement {
+    let fades = &root.fades;
+    let bell = root.bell_hovered.clone();
+    let mail = root.chat.hovered.clone();
+    let unread = root.chat.unread();
     let row = div().flex().items_center().gap(px(8.)).pr(px(12.));
     if !account.signed_in {
         return row
