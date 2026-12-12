@@ -6,7 +6,10 @@
 
 ## ⚡ Quick start
 
-Download the latest installer from the [Releases](../../releases) page and run it.
+Download the latest release from the [Releases](../../releases) page.
+
+- **Windows**: run the installer.
+- **macOS**: open the `.dmg` and drag SoundCloud into Applications. The app isn't notarized, so macOS blocks the first launch: open System Settings → Privacy & Security and choose **Open Anyway**. If that option doesn't appear, run `xattr -dr com.apple.quarantine /Applications/SoundCloud.app` once.
 
 ## ✨ Features
 
@@ -31,11 +34,13 @@ cargo run --release
 
 `gpui/` holds the GPUI crates from [Zed](https://github.com/zed-industries/zed) with a few rendering changes, under their Apache-2.0 license.
 
-On macOS, sign-in and captcha windows use the system WebKit, settings live in `~/Library/Application Support/dev.scawe.desktop`, and the session is kept in the Keychain. Taskbar thumbnail buttons are Windows-only.
+On macOS, sign-in and captcha windows use the system WebKit, settings live in `~/Library/Application Support/dev.scawe.desktop`, and the session is kept in the Keychain. Updates download the new disk image, check its signature, replace the app and relaunch it. Taskbar thumbnail buttons are Windows-only.
 
-To build the installer locally, install [NSIS](https://nsis.sourceforge.io) and run `release/release.ps1`. It signs the installer with the Tauri signer, so set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` first.
+To build the Windows installer locally, install [NSIS](https://nsis.sourceforge.io) and run `release/release.ps1`. It signs the installer with the Tauri signer, so set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` first.
 
-For a public update, raise the version in `Cargo.toml`, push the tag `v<version>` and publish the draft the release workflow creates. The workflow builds, signs and attaches the installer and `latest.json`. Keep using the original signing key so existing installations can verify the update.
+To build `SoundCloud.app` and a disk image on macOS, run `release/macos.sh`, or `release/macos.sh --universal` for one app that runs on Apple silicon and Intel. Both land in `release/out`. The app is signed ad hoc; set `MACOS_SIGNING_IDENTITY` to a Developer ID identity to sign it for sharing.
+
+For a public update, raise the version in `Cargo.toml`, push the tag `v<version>` and publish the draft the release workflow creates. The workflow builds, signs and attaches the installer and `latest.json`, then attaches a universal macOS disk image, signed with the same key, and adds it to `latest.json`. Keep using the original signing key so existing installations can verify the update.
 
 ## 📖 Usage
 
