@@ -14,6 +14,15 @@ static OWNED: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 use super::rgba;
 use crate::settings::AppIcon;
 
+pub fn application() -> gpui::Application {
+    gpui_platform::application()
+}
+
+pub fn init(_cx: &mut gpui::App) {}
+
+/// How messages to the user name the operating system.
+pub const OS_NAME: &str = "Windows";
+
 pub fn hwnd(window: &gpui::Window) -> Option<isize> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),

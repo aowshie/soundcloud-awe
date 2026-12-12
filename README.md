@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/appicons/1.png" width="200" alt="SoundCloud ℮">
   <h1>SoundCloud ℮</h1>
-  <p><b>A native SoundCloud desktop client for Windows, written in Rust with GPUI.</b></p>
+  <p><b>A native SoundCloud desktop client for Windows and macOS, written in Rust with GPUI.</b></p>
 </div>
 
 ## ⚡ Quick start
@@ -21,7 +21,7 @@ Download the latest installer from the [Releases](../../releases) page and run i
 
 ## ⚙ Building
 
-You need [Rust](https://rustup.rs) (stable) and the MSVC build tools.
+You need [Rust](https://rustup.rs) (stable) and, on Windows, the MSVC build tools. On macOS the Xcode Command Line Tools are enough (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/aowshie/soundcloud-awe.git
@@ -30,6 +30,8 @@ cargo run --release
 ```
 
 `gpui/` holds the GPUI crates from [Zed](https://github.com/zed-industries/zed) with a few rendering changes, under their Apache-2.0 license.
+
+On macOS, sign-in and captcha windows use the system WebKit, settings live in `~/Library/Application Support/dev.scawe.desktop`, and the session is kept in the Keychain. Taskbar thumbnail buttons are Windows-only.
 
 To build the installer locally, install [NSIS](https://nsis.sourceforge.io) and run `release/release.ps1`. It signs the installer with the Tauri signer, so set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` first.
 

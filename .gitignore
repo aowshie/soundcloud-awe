@@ -7,3 +7,4 @@ src-tauri/gen/
 .env*
 /target/
 /release/out/
+.DS_Store

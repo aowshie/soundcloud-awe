@@ -79,7 +79,7 @@ impl Smooth {
                     if phase != DispatchPhase::Capture
                         || !hitbox.is_hovered(window)
                         || event.modifiers.shift
-                        || event.modifiers.control
+                        || event.modifiers.secondary(cx)
                     {
                         return;
                     }
