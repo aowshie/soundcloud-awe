@@ -10,6 +10,13 @@ const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEyOD
 const FEED_LIMIT: u64 = 64 * 1024;
 const INSTALLER_LIMIT: u64 = 200 * 1024 * 1024;
 
+#[cfg(target_os = "windows")]
+const PLATFORM: &str = "windows-x86_64";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PLATFORM: &str = "darwin-aarch64";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const PLATFORM: &str = "darwin-x86_64";
+
 #[derive(Clone)]
 pub struct Update {
     pub version: String,
@@ -68,8 +75,8 @@ fn latest() -> Result<(String, Update), String> {
         .map_err(|err| err.to_string())?;
     let platform = feed
         .platforms
-        .get("windows-x86_64")
-        .ok_or("No Windows build")?;
+        .get(PLATFORM)
+        .ok_or("No build for this platform")?;
     if !trusted(&platform.url) {
         return Err("Untrusted update source".into());
     }

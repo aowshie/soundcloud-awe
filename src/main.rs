@@ -25,7 +25,7 @@ use gpui::{
 };
 
 fn main() {
-    gpui_platform::application()
+    native::application()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
             cx.on_window_closed(|cx, _| {
@@ -46,11 +46,18 @@ fn main() {
                 window_min_size: Some(size(px(900.), px(560.))),
                 window_background: WindowBackgroundAppearance::Opaque,
                 app_id: Some("soundcloud".into()),
+                app_owns_titlebar_drag: true,
                 ..Default::default()
             };
             ui::bind_keys(cx);
-            cx.open_window(options, |window, cx| cx.new(|cx| ui::Root::new(window, cx)))
-                .detach_and_log_err(cx);
+            native::init(cx);
+            cx.open_window(options, |window, cx| {
+                // The top bar draws the window buttons.
+                #[cfg(target_os = "macos")]
+                window.set_native_titlebar_visibility(false);
+                cx.new(|cx| ui::Root::new(window, cx))
+            })
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

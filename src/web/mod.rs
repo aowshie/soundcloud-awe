@@ -1,6 +1,10 @@
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(target_os = "macos")]
+pub use macos::{Control, available, open};
 #[cfg(target_os = "windows")]
 pub use windows::{Control, available, open};
 
@@ -25,9 +29,13 @@ pub struct Spec {
     pub content: Content,
     pub center: (f32, f32),
     pub size: (f32, f32),
+    /// Converts the logical sizes above to physical pixels; AppKit works in points.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub scale: f32,
     pub dark: bool,
     pub hidden: bool,
+    /// Runs WebView2 with its low-memory flags.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub lean: bool,
     pub unavailable: &'static str,
 }
@@ -37,7 +45,7 @@ pub enum Event {
     Closed,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::{Content, Event, Spec, open};
     use std::time::Duration;
