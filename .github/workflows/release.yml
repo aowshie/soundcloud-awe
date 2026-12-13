@@ -53,6 +53,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'makensis failed.' }
           "setup=$setup" >> $env:GITHUB_OUTPUT
 
+      - name: Verify Windows installation
+        shell: pwsh
+        env:
+          SETUP: ${{ steps.installer.outputs.setup }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "SoundCloud-test"
+          $install = Start-Process -FilePath $env:SETUP -ArgumentList "/S /D=$dir" -WindowStyle Hidden -PassThru
+          if (!$install.WaitForExit(90000) -or $install.ExitCode -ne 0) { throw 'Installation failed.' }
+          $installed = Join-Path $dir "SoundCloud.exe"
+          if ((Get-FileHash $installed).Hash -ne (Get-FileHash target/release/soundcloud.exe).Hash) {
+            throw 'Installed executable does not match the build.'
+          }
+          if (!(Test-Path (Join-Path $dir "uninstall.exe"))) { throw 'Missing uninstaller.' }
+
       - name: Sign installer
         shell: pwsh
         env:
@@ -144,6 +158,24 @@ jobs:
 
       - name: Build app and disk image
         run: release/macos.sh --universal
+
+      - name: Verify macOS installation
+        env:
+          DMG: ${{ steps.version.outputs.dmg }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          hdiutil verify "$DMG"
+          work=$(mktemp -d)
+          mkdir "$work/mount"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$DMG"
+          trap 'hdiutil detach "$work/mount"' EXIT
+          app="$work/SoundCloud.app"
+          ditto "$work/mount/SoundCloud.app" "$app"
+          codesign --verify --strict --all-architectures "$app"
+          lipo "$app/Contents/MacOS/soundcloud" -verify_arch arm64 x86_64
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+          cmp "$app/Contents/MacOS/soundcloud" release/out/SoundCloud.app/Contents/MacOS/soundcloud
 
       - name: Sign disk image
         env:

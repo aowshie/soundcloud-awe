@@ -178,17 +178,27 @@ mod macos {
         (app.extension()? == "app").then(|| app.to_path_buf())
     }
 
-    /// Copies the app out of the disk image next to the current one, then swaps the two, so a
-    /// failure at any step leaves the current app in place. Returns where the old app went.
+    /// Stage on the same volume. Never reuse a directory left by another update.
     pub fn install(dmg: &Path, app: &Path) -> Result<PathBuf, String> {
         let folder = app.parent().ok_or("The app has no folder")?;
-        let staged = folder.join(".SoundCloud-update.app");
-        let old = folder.join(".SoundCloud-old.app");
-        let _ = std::fs::remove_dir_all(&staged);
-        let _ = std::fs::remove_dir_all(&old);
-        let mount = std::env::temp_dir().join(format!("SoundCloud-update-{}", std::process::id()));
-        std::fs::create_dir_all(&mount).map_err(|err| err.to_string())?;
-        quiet(
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let work = folder.join(format!(".SoundCloud-update-{}-{stamp}", std::process::id()));
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&work)
+            .map_err(|err| err.to_string())?;
+        let staged = work.join("new.app");
+        let old = work.join("old.app");
+        let mount = work.join("mount");
+        if let Err(err) = std::fs::create_dir(&mount) {
+            let _ = std::fs::remove_dir(&work);
+            return Err(err.to_string());
+        }
+        if let Err(err) = quiet(
             Command::new("/usr/bin/hdiutil")
                 .args([
                     "attach",
@@ -199,7 +209,11 @@ mod macos {
                 ])
                 .arg(&mount)
                 .arg(dmg),
-        )?;
+        ) {
+            let _ = std::fs::remove_dir(&mount);
+            let _ = std::fs::remove_dir(&work);
+            return Err(err);
+        }
         let copied = quiet(
             Command::new("/usr/bin/ditto")
                 .arg(mount.join("SoundCloud.app"))
@@ -221,13 +235,18 @@ mod macos {
             });
         if swapped.is_err() {
             let _ = std::fs::remove_dir_all(&staged);
+            // An unsuccessful rollback may have left the backup here.
+            let _ = std::fs::remove_dir(&work);
         }
         swapped.map(|()| old)
     }
 
-    /// Waits for this process to quit, then removes the old app and opens the new one.
+    /// Only discard the backup once Launch Services accepts the new app.
     pub fn relaunch(app: &Path, old: &Path) -> Result<(), String> {
-        const SCRIPT: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; rm -rf "$3"; /usr/bin/open "$2""#;
+        const SCRIPT: &str = r#"
+            while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+            /usr/bin/open "$2" && /bin/rm -rf "$3" && /bin/rmdir "${3%/*}"
+        "#;
         Command::new("/bin/sh")
             .args(["-c", SCRIPT, "sh", &std::process::id().to_string()])
             .arg(app)
