@@ -58,7 +58,7 @@ pub enum ApiError {
     NoClientId,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub track_id: Option<u64>,
@@ -137,7 +137,7 @@ pub struct CommentEntry {
     pub at_ms: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, Deserialize)]
 pub struct Profile {
     pub id: u64,
     pub name: String,
@@ -155,13 +155,13 @@ pub struct Profile {
     pub country: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, Deserialize)]
 pub enum Recent {
     Item(Item),
     User(Profile),
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, Deserialize)]
 pub struct Collection {
     pub created: HashSet<String>,
     pub playlists: Vec<Item>,
@@ -313,15 +313,16 @@ impl Tab {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, Deserialize)]
 pub struct Shelf {
     pub id: String,
     pub title: String,
     pub items: Vec<Item>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, Deserialize)]
 pub struct Library {
+    pub account: Option<Profile>,
     pub followings: HashSet<u64>,
     pub suggested: Vec<Profile>,
     pub avatar: Option<String>,
@@ -542,24 +543,28 @@ impl Session {
         self.token.is_some()
     }
 
+    pub fn cache_mac(&self) -> Option<hmac::Hmac<sha2::Sha256>> {
+        use hmac::Mac;
+        let mut mac =
+            hmac::Hmac::<sha2::Sha256>::new_from_slice(self.token.as_ref()?.as_bytes()).ok()?;
+        mac.update(b"soundcloud-library-v1");
+        Some(mac)
+    }
+
     pub fn library(&self) -> Result<Library, ApiError> {
         let mut library = self.home()?;
+        library.shelves = self.selections();
         self.complete_library(&mut library);
         Ok(library)
     }
     pub fn home(&self) -> Result<Library, ApiError> {
-        let mut library = Library::default();
-        let me = match self.token {
-            Some(_) => Some(self.get::<RawUser>("/me")?),
-            None => None,
-        };
-        library.avatar = me
-            .as_ref()
-            .and_then(|me| me.avatar_url.as_deref())
-            .and_then(artwork_url);
-        library.shelves.extend(self.selections());
-        library.user_id = me.and_then(|user| user.id);
-        Ok(library)
+        let account = self.signed_in().then(|| self.me()).transpose()?;
+        Ok(Library {
+            avatar: account.as_ref().and_then(|p| p.avatar.clone()),
+            user_id: account.as_ref().map(|p| p.id),
+            account,
+            ..Library::default()
+        })
     }
     pub fn complete_library(&self, library: &mut Library) {
         if let Some(id) = library.user_id {
@@ -859,9 +864,13 @@ impl Session {
     }
 
     pub fn followings(&self, user_id: u64, limit: usize) -> Vec<Profile> {
+        self.library_followings(user_id, limit).unwrap_or_default()
+    }
+
+    pub fn library_followings(&self, user_id: u64, limit: usize) -> Option<Vec<Profile>> {
         self.get::<Page<RawProfile>>(&format!("/users/{user_id}/followings?limit={limit}"))
             .map(|page| page.collection.into_iter().filter_map(profile).collect())
-            .unwrap_or_default()
+            .ok()
     }
 
     pub fn notifications(&self, limit: usize) -> Vec<Notification> {
@@ -1276,36 +1285,38 @@ impl Session {
         })
     }
 
-    pub fn contexts(&self, limit: usize) -> Vec<Recent> {
-        let Ok(page) = self.get::<Page<RawContext>>(&format!(
-            "/me/play-history/contexts?limit={}",
-            limit.min(50)
-        )) else {
-            return Vec::new();
-        };
+    pub fn contexts(&self, limit: usize) -> Option<Vec<Recent>> {
+        let page = self
+            .get::<Page<RawContext>>(&format!(
+                "/me/play-history/contexts?limit={}",
+                limit.min(50)
+            ))
+            .ok()?;
         let mut seen = HashSet::new();
-        page.collection
-            .into_iter()
-            .filter_map(|entry| {
-                if let Some(user) = entry.user {
-                    return profile(user).map(Recent::User);
-                }
-                let mut raw = entry.playlist.or(entry.system_playlist)?;
-                if raw.kind.is_none() {
-                    raw.kind = Some("system-playlist".into());
-                }
-                item(raw).map(Recent::Item)
-            })
-            .filter(|recent| {
-                seen.insert(match recent {
-                    Recent::Item(item) => item.id.clone(),
-                    Recent::User(user) => format!("user:{}", user.id),
+        Some(
+            page.collection
+                .into_iter()
+                .filter_map(|entry| {
+                    if let Some(user) = entry.user {
+                        return profile(user).map(Recent::User);
+                    }
+                    let mut raw = entry.playlist.or(entry.system_playlist)?;
+                    if raw.kind.is_none() {
+                        raw.kind = Some("system-playlist".into());
+                    }
+                    item(raw).map(Recent::Item)
                 })
-            })
-            .collect()
+                .filter(|recent| {
+                    seen.insert(match recent {
+                        Recent::Item(item) => item.id.clone(),
+                        Recent::User(user) => format!("user:{}", user.id),
+                    })
+                })
+                .collect(),
+        )
     }
 
-    pub fn collection(&self) -> Collection {
+    pub fn collection(&self) -> Option<Collection> {
         let mut collection = Collection::default();
         let mut offset: Option<String> = None;
         for _ in 0..LIBRARY_PAGES {
@@ -1314,9 +1325,7 @@ impl Session {
                 path.push_str("&offset=");
                 path.push_str(next);
             }
-            let Ok(page) = self.get::<Page<RawLibraryEntry>>(&path) else {
-                break;
-            };
+            let page = self.get::<Page<RawLibraryEntry>>(&path).ok()?;
             for entry in page.collection {
                 let kind = entry.kind.unwrap_or_default();
                 let system = entry.system_playlist.is_some();
@@ -1352,11 +1361,11 @@ impl Session {
                 break;
             }
         }
-        collection
+        Some(collection)
     }
 
-    pub fn play_history(&self, limit: usize) -> Vec<Item> {
-        self.wrapped(&format!(
+    pub fn play_history(&self, limit: usize) -> Option<Vec<Item>> {
+        self.try_wrapped(&format!(
             "/me/play-history/tracks?limit={}",
             limit.clamp(1, 200)
         ))
@@ -1465,7 +1474,7 @@ impl Session {
         self.action("POST", "/visuals", Some(body))
     }
 
-    fn selections(&self) -> Vec<Shelf> {
+    pub fn selections(&self) -> Vec<Shelf> {
         let Ok(page) = self.get::<Page<Selection>>("/mixed-selections?limit=12") else {
             return Vec::new();
         };
@@ -1496,6 +1505,10 @@ impl Session {
     }
 
     fn wrapped(&self, path: &str) -> Vec<Item> {
+        self.try_wrapped(path).unwrap_or_default()
+    }
+
+    fn try_wrapped(&self, path: &str) -> Option<Vec<Item>> {
         self.get::<Page<Wrapped>>(path)
             .map(|page| {
                 page.collection
@@ -1504,7 +1517,7 @@ impl Session {
                     .filter_map(item)
                     .collect()
             })
-            .unwrap_or_default()
+            .ok()
     }
 
     pub fn resolve(&self, url: &str) -> Result<Resolved, ApiError> {
@@ -2107,15 +2120,10 @@ mod tests {
     #[test]
     #[ignore]
     fn signed_in_home_loads() {
-        let library = Session::new(crate::token::load()).library().unwrap();
-        for shelf in &library.shelves {
-            println!("{} | {} items", shelf.title, shelf.items.len());
-        }
-        println!(
-            "feed {} | avatar {}",
-            library.feed.len(),
-            library.avatar.is_some()
-        );
+        let token = crate::token::load().expect("requires a saved SoundCloud session");
+        let library = Session::new(Some(token)).library().unwrap();
+        let account = library.account.expect("missing verified profile");
+        assert_eq!(Some(account.id), library.user_id);
     }
 
     #[test]

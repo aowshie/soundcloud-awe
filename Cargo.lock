@@ -5371,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "soundcloud"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5381,6 +5381,7 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "hmac",
  "image",
  "keyring",
  "minisign-verify",
@@ -5393,7 +5394,9 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "symphonia",
+ "tempfile",
  "tray-icon",
  "unicode-segmentation",
  "ureq",

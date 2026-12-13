@@ -1,4 +1,5 @@
 mod account;
+mod account_cache;
 mod action;
 mod cache;
 mod connect;
@@ -146,13 +147,15 @@ impl Lib {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LibraryView {
     contexts: Vec<api::Recent>,
     history: Vec<Item>,
     collection: api::Collection,
     following: Vec<api::Profile>,
+    #[serde(skip)]
     loading: bool,
+    #[serde(skip)]
     loaded: Option<Instant>,
 }
 
@@ -317,6 +320,7 @@ pub enum Repeat {
 pub enum State {
     Loading,
     Ready,
+    Cached,
     Failed,
     SessionUnverified,
 }
@@ -343,6 +347,10 @@ pub struct Root {
     action_windows: HashMap<usize, crate::web::Control>,
     action_seq: usize,
     sign_in_window: Option<crate::web::Control>,
+    pending_login: Option<String>,
+    cache_revision: u64,
+    #[cfg(target_os = "windows")]
+    restore_on_sign_in: bool,
     prefetching: HashSet<u64>,
     prefetched: HashMap<u64, Prefetched>,
     waves: cache::Cache<Vec<f32>>,
@@ -554,6 +562,10 @@ impl Root {
             action_windows: HashMap::new(),
             action_seq: 0,
             sign_in_window: None,
+            pending_login: None,
+            cache_revision: 0,
+            #[cfg(target_os = "windows")]
+            restore_on_sign_in: false,
             waves: cache::Cache::new(4 * 1024 * 1024),
             comment: Comment {
                 input: cx.new(|cx| {
@@ -670,6 +682,10 @@ impl Root {
         window.focus(&root.focus, cx);
         root.volume = volume::Volume::new(root.settings.volume);
         root.restore_volume();
+        #[cfg(target_os = "windows")]
+        if !root.signed_in_now() {
+            root.retry_saved_session(cx);
+        }
         root.load(cx);
         root.watch_audio(cx);
         root.apply_settings(cx);
@@ -949,12 +965,14 @@ impl Root {
                 match result {
                     Ok(library) => {
                         this.library = library;
+                        this.cache_account(cx);
                         this.fetch_images(cx);
                         this.fetch_waves(cx);
                         let feed = this.library.feed.clone();
                         this.request_sets(&feed, cx);
                     }
                     Err(ApiError::Unauthorized) => this.state = State::SessionUnverified,
+                    Err(_) if this.library.account.is_some() => this.state = State::Cached,
                     Err(_) => {}
                 }
                 this.settle(Page::Home, cx);
@@ -1352,6 +1370,9 @@ impl Root {
     }
 
     fn load_library_view(&mut self, cx: &mut Context<Self>) {
+        if self.state == State::Cached {
+            return;
+        }
         let Some(user) = self.library.user_id else {
             return;
         };
@@ -1368,7 +1389,8 @@ impl Root {
                     std::thread::scope(|scope| {
                         let contexts = scope.spawn(|| session.contexts(LIBRARY_CONTEXTS));
                         let collection = scope.spawn(|| session.collection());
-                        let following = scope.spawn(|| session.followings(user, LIBRARY_FOLLOWING));
+                        let following =
+                            scope.spawn(|| session.library_followings(user, LIBRARY_FOLLOWING));
                         let history = scope.spawn(|| session.play_history(LIBRARY_HISTORY));
                         (
                             joined(contexts),
@@ -1383,6 +1405,21 @@ impl Root {
                 if !this.same_session(&origin) {
                     return;
                 }
+                if contexts.is_none()
+                    && history.is_none()
+                    && collection.is_none()
+                    && following.is_none()
+                {
+                    this.library_view.loading = false;
+                    cx.notify();
+                    return;
+                }
+                // An empty response clears a section. A failed request keeps its last snapshot.
+                let previous = std::mem::take(&mut this.library_view);
+                let contexts = contexts.unwrap_or(previous.contexts);
+                let history = history.unwrap_or(previous.history);
+                let collection = collection.unwrap_or(previous.collection);
+                let following = following.unwrap_or(previous.following);
                 let mut images: Vec<String> = contexts
                     .iter()
                     .filter_map(|recent| match recent {
@@ -1413,6 +1450,7 @@ impl Root {
                     loading: false,
                     loaded: Some(Instant::now()),
                 };
+                this.cache_account(cx);
                 this.request_images(images, cx);
                 cx.notify();
             })
@@ -1830,7 +1868,12 @@ impl Root {
         if !keep {
             self.user_view = Some(UserView {
                 id,
-                profile: None,
+                profile: self
+                    .library
+                    .account
+                    .as_ref()
+                    .filter(|p| p.id == id)
+                    .cloned(),
                 tab: api::Tab::All,
                 tabs: HashMap::new(),
                 next: HashMap::new(),
@@ -1921,7 +1964,13 @@ impl Root {
                 let decor = profile
                     .as_ref()
                     .map(|profile| (profile.banner.clone(), profile.avatar.clone()));
-                view.profile = profile;
+                view.profile = profile.or_else(|| {
+                    this.library
+                        .account
+                        .as_ref()
+                        .filter(|p| p.id == id)
+                        .cloned()
+                });
                 let sets = all.clone();
                 view.tabs.insert(api::Tab::All, all);
                 view.next.remove(&api::Tab::All);
@@ -2742,12 +2791,55 @@ impl Root {
         self.refreshing = None;
         cx.notify();
         let session = self.session.clone();
+        let restore_cache =
+            session.signed_in() && self.pending_login.is_none() && self.library.user_id.is_none();
         cx.spawn(async move |this, cx| {
+            if restore_cache {
+                let reader = session.clone();
+                let snapshot = cx
+                    .background_executor()
+                    .spawn(async move { account_cache::Snapshot::read(&reader) })
+                    .await;
+                if let Some(snapshot) = snapshot {
+                    this.update(cx, |this, cx| {
+                        if this.same_session(&session) {
+                            this.library = snapshot.library;
+                            this.library_view = snapshot.view;
+                            this.fetch_images(cx);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            }
             let request_session = session.clone();
             let mut result = cx
                 .background_executor()
                 .spawn(async move { request_session.home() })
                 .await;
+            if let Ok(library) = &mut result {
+                if library.account.is_some()
+                    && !this
+                        .update(cx, |this, _| {
+                            if !this.same_session(&session) {
+                                return false;
+                            }
+                            if let Some(token) = this.pending_login.take() {
+                                token::save(&token);
+                                account_cache::clear();
+                            }
+                            true
+                        })
+                        .unwrap_or(false)
+                {
+                    return;
+                }
+                let worker = session.clone();
+                library.shelves = cx
+                    .background_executor()
+                    .spawn(async move { worker.selections() })
+                    .await;
+            }
             if let Ok(library) = &mut result
                 && library.user_id.is_some()
             {
@@ -2757,7 +2849,9 @@ impl Root {
                         if !this.same_session(&session) {
                             return false;
                         }
-                        this.library = preview;
+                        if this.library.user_id.is_none() {
+                            this.library = preview;
+                        }
                         this.fetch_images(cx);
                         cx.notify();
                         true
@@ -2784,6 +2878,11 @@ impl Root {
                     Ok(library) => {
                         this.library = library;
                         this.state = State::Ready;
+                        this.cache_account(cx);
+                        if matches!(this.page, Page::Library(_)) {
+                            this.load_library_view(cx);
+                            this.load_likes(false, cx);
+                        }
                         this.fetch_images(cx);
                         this.fetch_waves(cx);
                         let feed = this.library.feed.clone();
@@ -2799,6 +2898,7 @@ impl Root {
                         }
                     }
                     Err(ApiError::Unauthorized) => this.state = State::SessionUnverified,
+                    Err(_) if this.library.account.is_some() => this.state = State::Cached,
                     Err(_) => this.state = State::Failed,
                 }
                 cx.notify();
@@ -3541,13 +3641,15 @@ impl Root {
                 home::render(self, cx).into_any_element()
             }
             (State::Loading, Page::Home) => home::placeholder().into_any_element(),
-            (State::Loading, Page::Feed) => feed::placeholder().into_any_element(),
+            (State::Loading, Page::Feed) if self.library.feed.is_empty() => {
+                feed::placeholder().into_any_element()
+            }
             (_, Page::Library(_)) if !self.signed_in_now() => {
                 connect::sign_in_prompt(&self.fades, cx).into_any_element()
             }
             (_, Page::Library(tab)) => library::render(tab, self, cx).into_any_element(),
-            (State::Ready, Page::Home) => home::render(self, cx).into_any_element(),
-            (State::Ready, Page::Feed) => feed::render(self, cx).into_any_element(),
+            (State::Ready | State::Cached, Page::Home) => home::render(self, cx).into_any_element(),
+            (_, Page::Feed) => feed::render(self, cx).into_any_element(),
             (_, Page::Track(_)) => pages::track(self, cx).into_any_element(),
             (_, Page::User(_)) => pages::user(self, cx).into_any_element(),
             (_, Page::Search) => pages::search(self, cx).into_any_element(),
@@ -3667,7 +3769,7 @@ impl Render for Root {
                         .flex_col()
                         .when(limit.is_some(), |el| el.items_center())
                         .child(content)
-                        .when(self.state == State::Ready, |el| {
+                        .when(matches!(self.state, State::Ready | State::Cached), |el| {
                             el.child(match self.page {
                                 Page::Home => self.home_scroll.driver().into_any_element(),
                                 Page::Feed => self.feed_scroll.driver().into_any_element(),
@@ -3691,6 +3793,22 @@ impl Render for Root {
             .children(profile::overlays(self, cx))
             .children(edit::render(self, cx))
             .child(top_bar::render(self, account, window, cx))
+            .when(self.state == State::Cached && !self.settings_open, |el| {
+                el.child(
+                    div()
+                        .id("retry-account")
+                        .absolute()
+                        .top(px(62.))
+                        .right(px(24.))
+                        .rounded_full()
+                        .bg(theme::glass())
+                        .px(px(14.))
+                        .py(px(7.))
+                        .cursor_pointer()
+                        .child(crate::i18n::tr("Showing saved data · Retry"))
+                        .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.load(cx))),
+                )
+            })
             .children(notices::popup(self, cx))
             .children(messages::popup(self, cx))
             .children(peek::render(self, cx))

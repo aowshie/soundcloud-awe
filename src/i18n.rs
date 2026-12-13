@@ -180,6 +180,7 @@ pub fn tr(text: &'static str) -> &'static str {
         "Feed" => "Лента",
         "Write a comment" => "Написать комментарий",
         "Try again" => "Повторить",
+        "Showing saved data · Retry" => "Сохранённые данные · Повторить",
         "Home" => "Главная",
         "Check the connection and try again." => "Проверьте подключение и попробуйте снова.",
         "Could not reach SoundCloud" => "Не удалось подключиться к SoundCloud",

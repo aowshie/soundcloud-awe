@@ -9,6 +9,7 @@ mod i18n;
 mod lottie;
 mod native;
 mod settings;
+mod storage;
 mod taskbar;
 mod theme;
 mod thumb;

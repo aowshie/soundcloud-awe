@@ -386,7 +386,9 @@ impl Root {
                     return;
                 }
                 if let Some(me) = me {
-                    this.library.avatar = me.avatar;
+                    this.library.avatar = me.avatar.clone();
+                    this.library.account = Some(me);
+                    this.cache_account(cx);
                     this.fetch_images(cx);
                     cx.notify();
                 }

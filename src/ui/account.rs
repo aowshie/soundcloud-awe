@@ -7,9 +7,43 @@ impl Root {
         self.session.signed_in()
     }
 
+    // At Windows logon the credential store can be unavailable on the first read.
+    // Keep guest startup responsive and never replace a later account choice.
+    #[cfg(target_os = "windows")]
+    pub(super) fn retry_saved_session(&mut self, cx: &mut Context<Self>) {
+        self.restore_on_sign_in = true;
+        let origin = self.session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = token::retry_restore(async |delay| {
+                cx.background_executor().timer(Duration::from_secs(delay)).await;
+                cx.background_executor().spawn(async { token::restore() }).await
+            }).await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) || !this.restore_on_sign_in {
+                    return;
+                }
+                match result {
+                    Ok(Some(token)) => this.switch_session(Some(token), cx),
+                    Ok(None) => {}
+                    Err(()) => crate::native::warn(
+                        "Windows could not read your saved sign-in. Click Sign in to try again.",
+                        "Не удалось прочитать сохранённый вход в Windows. Нажмите «Войти», чтобы повторить попытку.",
+                    ),
+                }
+            }).ok();
+        }).detach();
+    }
+
     pub(super) fn sign_in(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(control) = &self.sign_in_window {
             control.activate();
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if std::mem::take(&mut self.restore_on_sign_in)
+            && let Some(token) = token::load()
+        {
+            self.switch_session(Some(token), cx);
             return;
         }
         let (control, events) = sign_in::open(window.bounds(), window.scale_factor());
@@ -27,16 +61,22 @@ impl Root {
     }
 
     pub(super) fn signed_in(&mut self, token: String, cx: &mut Context<Self>) {
-        token::save(&token);
+        self.pending_login = Some(token.clone());
         self.switch_session(Some(token), cx);
     }
 
     pub(super) fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.pending_login = None;
         token::forget();
+        account_cache::clear();
         self.switch_session(None, cx);
     }
 
     pub(super) fn switch_session(&mut self, token: Option<String>, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            self.restore_on_sign_in = false;
+        }
         if let Some(control) = self.sign_in_window.take() {
             control.close();
         }

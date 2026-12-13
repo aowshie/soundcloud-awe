@@ -108,7 +108,15 @@ pub fn render(tab: Lib, root: &Root, cx: &mut Context<Root>) -> impl IntoElement
 }
 
 fn waiting(root: &Root) -> bool {
-    root.library_view.loading && root.library_view.loaded.is_none()
+    let view = &root.library_view;
+    view.loading
+        && view.loaded.is_none()
+        && view.contexts.is_empty()
+        && view.history.is_empty()
+        && view.following.is_empty()
+        && view.collection.playlists.is_empty()
+        && view.collection.albums.is_empty()
+        && view.collection.stations.is_empty()
 }
 
 fn empty() -> AnyElement {
