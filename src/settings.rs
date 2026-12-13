@@ -80,8 +80,9 @@ impl Default for General {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
+    #[cfg_attr(target_os = "macos", default)]
     Left,
-    #[default]
+    #[cfg_attr(not(target_os = "macos"), default)]
     Right,
 }
 
@@ -226,12 +227,11 @@ pub struct Settings {
 const LIMIT: u64 = 256 * 1024;
 
 fn path() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")?;
-    Some(
-        PathBuf::from(base)
-            .join("dev.scawe.desktop")
-            .join("settings.json"),
-    )
+    #[cfg(target_os = "macos")]
+    let base = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support");
+    #[cfg(not(target_os = "macos"))]
+    let base = PathBuf::from(std::env::var_os("APPDATA")?);
+    Some(base.join("dev.scawe.desktop").join("settings.json"))
 }
 
 pub fn load() -> Settings {

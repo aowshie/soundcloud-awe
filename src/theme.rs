@@ -39,6 +39,9 @@ pub fn pick(dark: Rgba, light: Rgba) -> Rgba {
 
 pub const EDGE: f32 = 24.;
 
+#[cfg(target_os = "macos")]
+pub const FONT: &str = ".SystemUIFont";
+#[cfg(not(target_os = "macos"))]
 pub const FONT: &str = "Segoe UI Variable Text";
 pub const ICON_FONT: &str = "Segoe Fluent Icons";
 

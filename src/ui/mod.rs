@@ -483,6 +483,14 @@ pub fn bind_keys(cx: &mut gpui::App) {
         gpui::KeyBinding::new("ctrl--", ZoomOut, None),
         gpui::KeyBinding::new("ctrl-0", ZoomReset, None),
     ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        gpui::KeyBinding::new("cmd-=", ZoomIn, None),
+        gpui::KeyBinding::new("cmd-+", ZoomIn, None),
+        gpui::KeyBinding::new("cmd-shift-=", ZoomIn, None),
+        gpui::KeyBinding::new("cmd--", ZoomOut, None),
+        gpui::KeyBinding::new("cmd-0", ZoomReset, None),
+    ]);
 }
 
 #[derive(Default)]
@@ -762,7 +770,7 @@ impl Root {
             move |_, _, window, _| {
                 let entity = entity.clone();
                 window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Capture || !event.modifiers.control {
+                    if phase != gpui::DispatchPhase::Capture || !event.modifiers.secondary(cx) {
                         return;
                     }
                     cx.stop_propagation();
@@ -3056,9 +3064,12 @@ impl Root {
             if let Some(tray) = self.tray.as_mut() {
                 tray.refresh(&self.settings);
             }
+            let os = crate::native::OS_NAME;
             crate::native::warn(
-                "Windows could not change streamer mode. Check your capture before sharing.",
-                "Windows не удалось изменить режим стримера. Проверьте захват перед трансляцией.",
+                &format!("{os} could not change streamer mode. Check your capture before sharing."),
+                &format!(
+                    "{os} не удалось изменить режим стримера. Проверьте захват перед трансляцией."
+                ),
             );
         }
     }

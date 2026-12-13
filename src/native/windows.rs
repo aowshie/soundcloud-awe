@@ -11,7 +11,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 static OWNED: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 
+use super::rgba;
 use crate::settings::AppIcon;
+
+pub fn application() -> gpui::Application {
+    gpui_platform::application()
+}
+
+pub fn init(_cx: &mut gpui::App) {}
+
+/// How messages to the user name the operating system.
+pub const OS_NAME: &str = "Windows";
 
 pub fn hwnd(window: &gpui::Window) -> Option<isize> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
@@ -61,19 +71,6 @@ pub fn show(hwnd: isize) {
     }
 }
 
-pub fn change_streamer(
-    current: &mut bool,
-    previous: bool,
-    apply: impl FnOnce(bool) -> bool,
-) -> bool {
-    if *current == previous || apply(*current) {
-        true
-    } else {
-        *current = previous;
-        false
-    }
-}
-
 pub fn protect(hwnd: isize, on: bool) -> bool {
     unsafe {
         SetWindowDisplayAffinity(
@@ -90,19 +87,6 @@ pub fn warn(en: &str, ru: &str) {
         use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MessageBoxW};
         let _ = MessageBoxW(None, &text, windows::core::w!("SoundCloud"), MB_ICONWARNING);
     }
-}
-
-pub fn rgba(icon: AppIcon, size: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let bytes: &[u8] = match icon {
-        AppIcon::One => include_bytes!("../assets/appicons/1.png"),
-        AppIcon::Two => include_bytes!("../assets/appicons/2.png"),
-        AppIcon::Three => include_bytes!("../assets/appicons/3.png"),
-        AppIcon::Four => include_bytes!("../assets/appicons/4.png"),
-    };
-    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let image = image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3);
-    let (width, height) = image.dimensions();
-    Some((image.into_raw(), width, height))
 }
 
 pub fn set_icon(hwnd: isize, icon: AppIcon) {
@@ -143,21 +127,6 @@ pub fn set_icon(hwnd: isize, icon: AppIcon) {
                     let _ = DestroyIcon(HICON(old as *mut _));
                 }
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn failed_streamer_change_restores_confirmed_state() {
-        for previous in [false, true] {
-            let mut current = !previous;
-            assert!(!super::change_streamer(&mut current, previous, |_| false));
-            assert_eq!(current, previous);
-            current = !previous;
-            assert!(super::change_streamer(&mut current, previous, |_| true));
-            assert_ne!(current, previous);
         }
     }
 }
