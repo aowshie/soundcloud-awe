@@ -685,7 +685,7 @@ fn decode(
     queue: &Arc<Queue>,
 ) -> Result<(), ()> {
     let mut urls: VecDeque<String> = VecDeque::with_capacity(hls.segments.len() - first + 1);
-    urls.push_back(hls.init.clone());
+    urls.extend(hls.init.clone());
     urls.extend(
         hls.segments[first..]
             .iter()
@@ -704,7 +704,7 @@ fn decode(
         MediaSourceStreamOptions::default(),
     );
     let mut hint = Hint::new();
-    hint.with_extension("mp4");
+    hint.with_extension(if hls.init.is_some() { "mp4" } else { "mp3" });
     let mut format = symphonia::default::get_probe()
         .probe(
             &hint,
@@ -820,6 +820,23 @@ mod tests {
         let queue = Queue::new();
         let worker = queue.clone();
         let handle = std::thread::spawn(move || decode(&hls, 1, 2500, Vec::new(), &worker));
+        std::thread::sleep(Duration::from_secs(4));
+        let buffered = queue.samples.lock().unwrap().len();
+        queue.cancel();
+        let _ = handle.join();
+        println!("format {:?} buffered {buffered}", queue.format.get());
+        assert!(queue.format.get().is_some() && buffered > 44_100);
+    }
+
+    // A public track that SoundCloud serves only as MP3 HLS.
+    #[test]
+    #[ignore]
+    fn mp3_only_track_decodes() {
+        let hls = Session::new(None).stream(1302311629).unwrap();
+        assert!(hls.init.is_none());
+        let queue = Queue::new();
+        let worker = queue.clone();
+        let handle = std::thread::spawn(move || decode(&hls, 1, 500, Vec::new(), &worker));
         std::thread::sleep(Duration::from_secs(4));
         let buffered = queue.samples.lock().unwrap().len();
         queue.cancel();

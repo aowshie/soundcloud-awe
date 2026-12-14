@@ -433,7 +433,7 @@ impl Root {
                 }
                 if let Ok((hls, head)) = result {
                     let bytes = head.iter().map(Vec::capacity).sum::<usize>()
-                        + hls.init.capacity()
+                        + hls.init.as_ref().map_or(0, String::capacity)
                         + hls
                             .segments
                             .iter()

@@ -1,4 +1,11 @@
 use super::*;
+use crate::api::Credentials;
+
+/// A session whose renewed tokens are written back to the saved sign-in.
+pub(super) fn saved_session(credentials: Option<Credentials>) -> Session {
+    Session::new(credentials).with_persist(token::replace)
+}
+
 impl Root {
     pub(super) fn same_session(&self, origin: &Arc<Session>) -> bool {
         Arc::ptr_eq(&self.session, origin)
@@ -54,15 +61,15 @@ impl Root {
                 return;
             }
             this.sign_in_window = None;
-            if let Some(token) = found {
-                this.signed_in(token, cx);
+            if let Some(credentials) = found.as_deref().and_then(Credentials::decode) {
+                this.signed_in(credentials, cx);
             }
         });
     }
 
-    pub(super) fn signed_in(&mut self, token: String, cx: &mut Context<Self>) {
-        self.pending_login = Some(token.clone());
-        self.switch_session(Some(token), cx);
+    pub(super) fn signed_in(&mut self, credentials: Credentials, cx: &mut Context<Self>) {
+        self.pending_login = Some(credentials.clone());
+        self.switch_session(Some(credentials), cx);
     }
 
     pub(super) fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -72,7 +79,11 @@ impl Root {
         self.switch_session(None, cx);
     }
 
-    pub(super) fn switch_session(&mut self, token: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn switch_session(
+        &mut self,
+        credentials: Option<Credentials>,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(target_os = "windows")]
         {
             self.restore_on_sign_in = false;
@@ -83,7 +94,7 @@ impl Root {
         for (_, control) in self.action_windows.drain() {
             control.close();
         }
-        self.session = Arc::new(Session::new(token));
+        self.session = Arc::new(saved_session(credentials));
         self.audio.reset_session();
         self.now = None;
         self.status = Status::default();

@@ -347,7 +347,7 @@ pub struct Root {
     action_windows: HashMap<usize, crate::web::Control>,
     action_seq: usize,
     sign_in_window: Option<crate::web::Control>,
-    pending_login: Option<String>,
+    pending_login: Option<crate::api::Credentials>,
     cache_revision: u64,
     #[cfg(target_os = "windows")]
     restore_on_sign_in: bool,
@@ -543,7 +543,7 @@ impl Root {
         let mut root = Self {
             page: Page::Home,
             state: State::Loading,
-            session: Arc::new(Session::new(token::load())),
+            session: Arc::new(account::saved_session(token::load())),
             library: Library::default(),
             images: HashMap::new(),
             wanted: std::cell::RefCell::new(Vec::new()),
@@ -2824,8 +2824,9 @@ impl Root {
                             if !this.same_session(&session) {
                                 return false;
                             }
-                            if let Some(token) = this.pending_login.take() {
-                                token::save(&token);
+                            // Renewal may already have replaced the pair seen at sign-in.
+                            if let Some(signed_in) = this.pending_login.take() {
+                                token::save(&session.credentials().unwrap_or(signed_in));
                                 account_cache::clear();
                             }
                             true

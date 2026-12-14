@@ -38,6 +38,7 @@ pub fn open(parent: Bounds<Pixels>, scale: f32) -> (Control, Receiver<Event>) {
             url: SIGN_IN_URL,
             script: FIT_FORM,
             cookie: "oauth_token",
+            extra: Some("oauth_refresh_token"),
             origin: "https://soundcloud.com",
             accept: api::valid_token,
         },

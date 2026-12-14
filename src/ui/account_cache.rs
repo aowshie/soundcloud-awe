@@ -99,7 +99,7 @@ mod tests {
     fn account_cache_is_bound_to_the_session_and_rejects_damage() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
-        let session = Session::new(Some("test-session-a".into()));
+        let session = Session::new(crate::api::Credentials::decode("test-session-a"));
         let mut library = Library {
             user_id: Some(7),
             ..Default::default()
@@ -124,7 +124,13 @@ mod tests {
         assert!(cached.library.liked.contains(&99));
         assert!(cached.view.collection.created.contains("playlist"));
         assert!(Snapshot::read_from(&path, &Session::new(None)).is_none());
-        assert!(Snapshot::read_from(&path, &Session::new(Some("test-session-b".into()))).is_none());
+        assert!(
+            Snapshot::read_from(
+                &path,
+                &Session::new(crate::api::Credentials::decode("test-session-b"))
+            )
+            .is_none()
+        );
         let mut bytes = storage::read(&path, MAX_BYTES).unwrap().unwrap();
         assert!(!bytes.windows(14).any(|w| w == b"test-session-a"));
         bytes[0] ^= 1;

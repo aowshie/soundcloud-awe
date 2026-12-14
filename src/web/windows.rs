@@ -81,13 +81,14 @@ impl Control {
     }
 }
 
-type Watch = (&'static str, &'static str, fn(&str) -> bool);
+use super::Watch;
 
 struct State {
     webview: Option<WebView>,
     scripts: Scripts,
     _context: WebContext,
     cookie: Option<Watch>,
+    waited: Cell<u8>,
     busy: Cell<bool>,
     events: Sender<Event>,
 }
@@ -269,6 +270,7 @@ fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
             url,
             script,
             cookie,
+            extra,
             origin,
             accept,
         } => (
@@ -285,7 +287,12 @@ fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
                 })
                 .build_as_child(&parent)
                 .ok(),
-            Some((origin, cookie, accept)),
+            Some(Watch {
+                origin,
+                name: cookie,
+                extra,
+                accept,
+            }),
         ),
         Content::Script {
             url,
@@ -353,6 +360,7 @@ fn attach(hwnd: HWND, spec: Spec, scripts: Scripts, events: Sender<Event>) {
             scripts,
             _context: context,
             cookie,
+            waited: Cell::new(0),
             busy: Cell::new(false),
             events,
         })
@@ -368,19 +376,20 @@ fn poll(hwnd: HWND) {
     let found = STATE.with(|state| {
         let state = state.try_borrow().ok()?;
         let state = state.as_ref()?;
-        let (origin, name, accept) = state.cookie?;
+        let watch = state.cookie?;
         let webview = state.webview.as_ref()?;
         if state.busy.replace(true) {
             return None;
         }
-        let cookies = webview.cookies_for_url(origin);
+        let cookies = webview.cookies_for_url(watch.origin);
         state.busy.set(false);
-        let value = cookies
-            .ok()?
-            .iter()
-            .find(|cookie| cookie.name() == name)
-            .map(|cookie| cookie.value().to_owned())
-            .filter(|value| accept(value))?;
+        let cookies = cookies.ok()?;
+        let value = watch.pick(
+            cookies
+                .iter()
+                .map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned())),
+            &state.waited,
+        )?;
         let _ = state.events.send(Event::Found(value));
         Some(())
     });

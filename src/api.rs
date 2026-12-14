@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::http;
+pub mod auth;
 mod messages;
 mod pagination;
 mod playlist;
@@ -21,8 +22,16 @@ const WAVE_LIMIT: u64 = 512 * 1024;
 const WAVE_POINTS: usize = 480;
 const COOKIE_MAX: usize = 512;
 
+pub use auth::Credentials;
+
+type Persist = Box<dyn Fn(&Credentials, &Credentials) + Send + Sync>;
+
 pub struct Session {
-    token: Option<String>,
+    credentials: Mutex<Option<Credentials>>,
+    /// Held while renewing, so a single-use refresh token is spent once.
+    renewal: Mutex<auth::Backoff>,
+    account_key: Option<String>,
+    persist: Option<Persist>,
     client_id: Mutex<Option<String>>,
 }
 
@@ -484,7 +493,8 @@ struct Selection {
 
 #[derive(Clone)]
 pub struct Hls {
-    pub init: String,
+    /// fMP4 init segment for AAC streams; MP3 streams have none.
+    pub init: Option<String>,
     pub segments: Vec<Segment>,
     pub duration_ms: u64,
 }
@@ -532,21 +542,109 @@ struct Wrapped {
 }
 
 impl Session {
-    pub fn new(token: Option<String>) -> Self {
+    pub fn new(credentials: Option<Credentials>) -> Self {
         Self {
-            token,
+            account_key: credentials.as_ref().map(Credentials::account_key),
+            credentials: Mutex::new(credentials),
+            renewal: Mutex::default(),
+            persist: None,
             client_id: Mutex::new(None),
         }
     }
 
+    /// Called with the old and new credentials after each renewal, before they are used.
+    pub fn with_persist(
+        mut self,
+        persist: impl Fn(&Credentials, &Credentials) + Send + Sync + 'static,
+    ) -> Self {
+        self.persist = Some(Box::new(persist));
+        self
+    }
+
     pub fn signed_in(&self) -> bool {
-        self.token.is_some()
+        self.credentials().is_some()
+    }
+
+    pub fn credentials(&self) -> Option<Credentials> {
+        self.credentials.lock().ok()?.clone()
+    }
+
+    /// A session that cannot store renewed tokens must not spend the single-use refresh token.
+    fn can_renew(&self) -> bool {
+        self.persist.is_some() && self.credentials().is_some_and(|c| c.refresh.is_some())
+    }
+
+    /// The access token, renewed first when it is about to expire.
+    fn token(&self) -> Option<String> {
+        let credentials = self.credentials()?;
+        if credentials.stale(auth::now())
+            && self.can_renew()
+            && let Ok(token) = self.renew(&credentials.access)
+        {
+            return Some(token);
+        }
+        Some(credentials.access)
+    }
+
+    fn access(&self) -> Result<String, ApiError> {
+        self.token().ok_or(ApiError::Unauthorized)
+    }
+
+    /// Replaces `stale` with a renewed access token. `Unauthorized` means sign in again.
+    fn renew(&self, stale: &str) -> Result<String, ApiError> {
+        let mut backoff = self.renewal.lock().map_err(|_| ApiError::Network)?;
+        let credentials = self.credentials().ok_or(ApiError::Unauthorized)?;
+        if credentials.access != stale {
+            return Ok(credentials.access);
+        }
+        if !self.can_renew() {
+            return Err(ApiError::Unauthorized);
+        }
+        let now = auth::now();
+        if backoff.waiting(now) {
+            return Err(ApiError::Network);
+        }
+        match auth::renew(&credentials, || self.client_id(None).unwrap_or_default()) {
+            Ok(renewed) => {
+                if let Some(persist) = &self.persist {
+                    persist(&credentials, &renewed);
+                }
+                let token = renewed.access.clone();
+                if let Ok(mut current) = self.credentials.lock() {
+                    *current = Some(renewed);
+                }
+                backoff.reset();
+                Ok(token)
+            }
+            Err(auth::Failure::Rejected) => {
+                if let Ok(mut current) = self.credentials.lock()
+                    && let Some(current) = current.as_mut()
+                {
+                    current.refresh = None;
+                }
+                Err(ApiError::Unauthorized)
+            }
+            Err(auth::Failure::Transient(hint)) => {
+                backoff.fail(now, hint);
+                Err(ApiError::Network)
+            }
+        }
+    }
+
+    /// Runs `call` with the access token, renewing it once if the server rejects it.
+    fn authed<T>(&self, call: impl Fn(&str) -> Result<T, ApiError>) -> Result<T, ApiError> {
+        let token = self.access()?;
+        match call(&token) {
+            Err(ApiError::Status(401)) if self.can_renew() => call(&self.renew(&token)?),
+            result => result,
+        }
     }
 
     pub fn cache_mac(&self) -> Option<hmac::Hmac<sha2::Sha256>> {
         use hmac::Mac;
         let mut mac =
-            hmac::Hmac::<sha2::Sha256>::new_from_slice(self.token.as_ref()?.as_bytes()).ok()?;
+            hmac::Hmac::<sha2::Sha256>::new_from_slice(self.account_key.as_ref()?.as_bytes())
+                .ok()?;
         mac.update(b"soundcloud-library-v1");
         Some(mac)
     }
@@ -711,7 +809,7 @@ impl Session {
     }
 
     pub fn comment_likes(&self, track_id: u64, comments: &[u64]) -> HashMap<u64, (u64, bool)> {
-        if self.token.is_none() || comments.is_empty() {
+        if !self.signed_in() || comments.is_empty() {
             return HashMap::new();
         }
         let query = "query UserInteractions($parentUrn: String!, $interactionTypeUrn: String!, $targetUrns: [String!]!) { user: userInteractions(parentUrn: $parentUrn, interactionTypeUrn: $interactionTypeUrn, targetUrns: $targetUrns) { interactionCounts { count interactionTypeValueUrn } targetUrn userInteraction } }";
@@ -797,7 +895,7 @@ impl Session {
             method: "POST",
             url: GRAPH.to_owned(),
             body: Some(body.to_string()),
-            token: self.token.clone().ok_or(ApiError::Unauthorized)?,
+            token: self.access()?,
             graph: true,
             form: false,
         })
@@ -819,7 +917,14 @@ impl Session {
     }
 
     fn graphql(&self, body: &serde_json::Value) -> Result<serde_json::Value, ApiError> {
-        let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
+        self.authed(|token| self.graphql_with(token, body))
+    }
+
+    fn graphql_with(
+        &self,
+        token: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
         let request = self
             .protected(http::agent().post(GRAPH), token)
             .header("Content-Type", "application/json")
@@ -874,7 +979,7 @@ impl Session {
     }
 
     pub fn notifications(&self, limit: usize) -> Vec<Notification> {
-        if self.token.is_none() {
+        if !self.signed_in() {
             return Vec::new();
         }
         self.get::<Page<RawActivity>>(&format!("/activities?limit={}", limit.min(100)))
@@ -935,7 +1040,7 @@ impl Session {
     pub fn prefetch(&self, track_id: u64) -> Result<(Hls, Vec<Vec<u8>>), ApiError> {
         let hls = self.stream(track_id)?;
         let mut head = Vec::with_capacity(2);
-        let urls = std::iter::once(&hls.init).chain(hls.segments.first().map(|s| &s.url));
+        let urls = hls.init.iter().chain(hls.segments.first().map(|s| &s.url));
         for url in urls {
             match fetch_media(url) {
                 Some(data) => head.push(data),
@@ -1273,7 +1378,7 @@ impl Session {
         path: &str,
         body: Option<String>,
     ) -> Result<Action, ApiError> {
-        let token = self.token.clone().ok_or(ApiError::Unauthorized)?;
+        let token = self.access()?;
         let client_id = self.client_id(None)?;
         Ok(Action {
             method,
@@ -1372,7 +1477,10 @@ impl Session {
     }
 
     pub fn add_play(&self, track_id: u64) -> Result<(), ApiError> {
-        let token = self.token.as_ref().ok_or(ApiError::Unauthorized)?;
+        self.authed(|token| self.add_play_with(token, track_id))
+    }
+
+    fn add_play_with(&self, token: &str, track_id: u64) -> Result<(), ApiError> {
         let client_id = self.client_id(None)?;
         let body = serde_json::json!({ "track_urn": format!("soundcloud:tracks:{track_id}") });
         let response = self
@@ -1544,26 +1652,36 @@ impl Session {
     }
 
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
-        let client_id = self.client_id(None)?;
-        match self.request(path, &client_id) {
-            Err(ApiError::Status(401 | 403)) => {
-                let client_id = self.client_id(Some(&client_id))?;
-                match self.request(path, &client_id) {
-                    Err(ApiError::Status(401)) if self.token.is_some() => {
-                        Err(ApiError::Unauthorized)
-                    }
-                    result => result,
-                }
-            }
-            result => result,
+        let mut client_id = self.client_id(None)?;
+        let mut token = self.token();
+        let mut result = self.request(path, &client_id, token.as_deref());
+        if matches!(result, Err(ApiError::Status(401)))
+            && let Some(old) = &token
+            && self.can_renew()
+        {
+            token = Some(self.renew(old)?);
+            result = self.request(path, &client_id, token.as_deref());
         }
+        if matches!(result, Err(ApiError::Status(401 | 403))) {
+            client_id = self.client_id(Some(&client_id))?;
+            result = self.request(path, &client_id, token.as_deref());
+            if matches!(result, Err(ApiError::Status(401))) && token.is_some() {
+                return Err(ApiError::Unauthorized);
+            }
+        }
+        result
     }
 
-    fn request<T: DeserializeOwned>(&self, path: &str, client_id: &str) -> Result<T, ApiError> {
+    fn request<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        client_id: &str,
+        token: Option<&str>,
+    ) -> Result<T, ApiError> {
         let separator = if path.contains('?') { '&' } else { '?' };
         http::read_json(
             &format!("{API}{path}{separator}client_id={client_id}&app_locale=en"),
-            self.token.as_deref(),
+            token,
         )
     }
 
@@ -1628,8 +1746,19 @@ fn fetch_text(url: &str, limit: u64) -> Result<String, ApiError> {
 fn pick_transcoding(transcodings: Vec<RawTranscoding>) -> Option<RawTranscoding> {
     transcodings
         .into_iter()
-        .filter(|t| t.format.protocol == "hls" && t.format.mime_type.starts_with("audio/mp4"))
-        .max_by_key(|t| {
+        .filter(|t| t.format.protocol == "hls")
+        .filter_map(|t| {
+            // Some tracks have no AAC transcoding at all; MP3 HLS is the fallback.
+            let codec = if t.format.mime_type.starts_with("audio/mp4") {
+                2
+            } else if t.format.mime_type.starts_with("audio/mpeg") {
+                1
+            } else {
+                return None;
+            };
+            Some((codec, t))
+        })
+        .max_by_key(|(codec, t)| {
             let full = !t.snipped.unwrap_or(false);
             let rate = match t.preset.as_deref() {
                 Some("aac_256k") => 3,
@@ -1637,8 +1766,9 @@ fn pick_transcoding(transcodings: Vec<RawTranscoding>) -> Option<RawTranscoding>
                 Some("aac_96k") => 1,
                 _ => 0,
             };
-            (full, rate)
+            (full, *codec, rate)
         })
+        .map(|(_, t)| t)
 }
 
 fn parse_playlist(text: &str) -> Option<Hls> {
@@ -1669,7 +1799,11 @@ fn parse_playlist(text: &str) -> Option<Hls> {
             total_ms += duration_ms;
         }
     }
-    let init = init.filter(|url| allowed_media_host(url))?;
+    let init = match init {
+        Some(url) if allowed_media_host(&url) => Some(url),
+        Some(_) => return None,
+        None => None,
+    };
     (!segments.is_empty()).then_some(Hls {
         init,
         segments,
@@ -2155,6 +2289,45 @@ https://p.media-streaming.soundcloud.cloud/a/data001.m4s?x=1
             ))
             .is_none()
         );
+        assert!(
+            parse_playlist(&text.replace(
+                "p.media-streaming.soundcloud.cloud/a/init",
+                "evil.com/a/init"
+            ))
+            .is_none()
+        );
+        let mp3 = parse_playlist(
+            "#EXTM3U
+#EXTINF:1.985,
+https://cf-hls-media.sndcdn.com/media/0/31762/x.128.mp3?x=1
+#EXT-X-ENDLIST
+",
+        )
+        .unwrap();
+        assert!(mp3.init.is_none());
+        assert_eq!(mp3.duration_ms, 1985);
+    }
+
+    #[test]
+    fn mp3_is_used_only_without_aac() {
+        let raw = |mime: &str, preset: &str, snipped: bool| RawTranscoding {
+            url: preset.into(),
+            preset: Some(preset.into()),
+            snipped: Some(snipped),
+            format: RawFormat {
+                protocol: "hls".into(),
+                mime_type: mime.into(),
+            },
+        };
+        let mp3 = || raw("audio/mpeg", "mp3_1_0", false);
+        let aac = raw("audio/mp4; codecs=\"mp4a.40.2\"", "aac_160k", false);
+        let pick = |list| pick_transcoding(list).map(|t| t.url);
+        assert_eq!(pick(vec![mp3(), aac]).as_deref(), Some("aac_160k"));
+        assert_eq!(pick(vec![mp3()]).as_deref(), Some("mp3_1_0"));
+        let preview = raw("audio/mp4; codecs=\"mp4a.40.2\"", "aac_96k", true);
+        assert_eq!(pick(vec![preview, mp3()]).as_deref(), Some("mp3_1_0"));
+        let opus = raw("audio/ogg; codecs=\"opus\"", "opus_0_0", false);
+        assert!(pick(vec![opus]).is_none());
     }
 
     #[test]

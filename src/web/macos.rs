@@ -35,7 +35,7 @@ const MESSAGE_MAX: usize = 8192;
 
 static NEXT: AtomicUsize = AtomicUsize::new(1);
 
-type Watch = (&'static str, &'static str, fn(&str) -> bool);
+use super::Watch;
 
 struct Entry {
     window: Retained<NSWindow>,
@@ -43,6 +43,7 @@ struct Entry {
     observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
     events: Sender<Event>,
     cookie: Option<Watch>,
+    waited: Cell<u8>,
     busy: Cell<bool>,
 }
 
@@ -206,6 +207,7 @@ fn create(id: usize, spec: Spec, events: Sender<Event>) {
             url,
             script,
             cookie,
+            extra,
             origin,
             accept,
         } => (
@@ -221,7 +223,12 @@ fn create(id: usize, spec: Spec, events: Sender<Event>) {
                     }
                 })
                 .build(&parent),
-            Some((origin, cookie, accept)),
+            Some(Watch {
+                origin,
+                name: cookie,
+                extra,
+                accept,
+            }),
         ),
         Content::Script {
             url,
@@ -285,6 +292,7 @@ fn create(id: usize, spec: Spec, events: Sender<Event>) {
                 observer,
                 events,
                 cookie,
+                waited: Cell::new(0),
                 busy: Cell::new(false),
             },
         )
@@ -323,23 +331,23 @@ fn poll(id: usize) {
     if !alive {
         return;
     }
-    if let Some((store, (origin, name, accept))) = request {
-        let host = origin
+    if let Some((store, watch)) = request {
+        let host = watch
+            .origin
             .trim_start_matches("https://")
             .trim_end_matches('/')
             .to_owned();
         let done = RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
             let cookies = unsafe { cookies.as_ref() };
-            let found = cookies
+            let jar: Vec<(String, String)> = cookies
                 .iter()
-                .find(|cookie| {
-                    cookie.name().to_string() == name
-                        && cookie.domain().to_string().trim_start_matches('.') == host
-                })
-                .map(|cookie| cookie.value().to_string())
-                .filter(|value| accept(value));
+                .filter(|cookie| cookie.domain().to_string().trim_start_matches('.') == host)
+                .map(|cookie| (cookie.name().to_string(), cookie.value().to_string()))
+                .collect();
+            let mut found = None;
             with(id, |entry| {
                 entry.busy.set(false);
+                found = watch.pick(jar.iter().cloned(), &entry.waited);
                 if let Some(value) = &found {
                     let _ = entry.events.send(Event::Found(value.clone()));
                 }

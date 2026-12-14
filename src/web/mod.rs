@@ -13,6 +13,8 @@ pub enum Content {
         url: &'static str,
         script: &'static str,
         cookie: &'static str,
+        /// Read together with `cookie`, reported as `"{cookie}\n{extra}"` when present.
+        extra: Option<&'static str>,
         origin: &'static str,
         accept: fn(&str) -> bool,
     },
@@ -22,6 +24,47 @@ pub enum Content {
         accept: fn(&str) -> Option<String>,
         keep: bool,
     },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Watch {
+    pub origin: &'static str,
+    pub name: &'static str,
+    pub extra: Option<&'static str>,
+    pub accept: fn(&str) -> bool,
+}
+
+/// Polls to wait for `extra` once the main cookie is set: both come from one response,
+/// but the store may expose them a moment apart.
+const EXTRA_POLLS: u8 = 10;
+
+impl Watch {
+    /// The value to report from one look at the cookie store, if it is ready.
+    pub(crate) fn pick(
+        &self,
+        cookies: impl Iterator<Item = (String, String)> + Clone,
+        waited: &std::cell::Cell<u8>,
+    ) -> Option<String> {
+        let find = |name: &str| {
+            cookies
+                .clone()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+                .filter(|value| (self.accept)(value))
+        };
+        let main = find(self.name)?;
+        let Some(extra) = self.extra else {
+            return Some(main);
+        };
+        match find(extra) {
+            Some(extra) => Some(format!("{main}\n{extra}")),
+            None if waited.get() < EXTRA_POLLS => {
+                waited.set(waited.get() + 1);
+                None
+            }
+            None => Some(main),
+        }
+    }
 }
 
 pub struct Spec {
@@ -94,9 +137,50 @@ mod tests {
             url: "https://example.com/",
             script: "document.cookie='probe=yes; path=/; secure'",
             cookie: "probe",
+            extra: None,
             origin: "https://example.com",
             accept: |value| value == "yes",
         }));
         assert_eq!(wait(events), (Some("yes".to_owned()), true));
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::Watch;
+    use std::cell::Cell;
+
+    #[test]
+    fn waits_briefly_for_the_extra_cookie() {
+        let watch = Watch {
+            origin: "https://example.com",
+            name: "a",
+            extra: Some("b"),
+            accept: |value| !value.contains(' '),
+        };
+        let jar = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let waited = Cell::new(0);
+        assert_eq!(watch.pick(jar(&[("b", "2")]).into_iter(), &waited), None);
+        assert_eq!(watch.pick(jar(&[("a", "1")]).into_iter(), &waited), None);
+        assert_eq!(
+            watch.pick(jar(&[("a", "1"), ("b", "2")]).into_iter(), &waited),
+            Some("1\n2".into())
+        );
+        assert_eq!(
+            watch.pick(jar(&[("a", "1"), ("b", "bad value")]).into_iter(), &waited),
+            None
+        );
+        let waited = Cell::new(0);
+        let found = (0..20).find_map(|_| watch.pick(jar(&[("a", "1")]).into_iter(), &waited));
+        assert_eq!(
+            found,
+            Some("1".into()),
+            "gives up on extra and keeps the sign-in"
+        );
     }
 }
