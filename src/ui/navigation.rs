@@ -4,6 +4,10 @@ impl Root {
         self.dismiss_peek();
         self.close_menu(cx);
         if self.page == page {
+            // Going to the page already under the lyrics just uncovers it.
+            if std::mem::take(&mut self.lyrics_open) {
+                cx.notify();
+            }
             return;
         }
         self.history.push(self.page);
@@ -20,6 +24,8 @@ impl Root {
     }
 
     pub(super) fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        // Any page change, a repeated search included, reveals the page under the lyrics.
+        self.lyrics_open = false;
         let sibling = match (self.page, page) {
             (Page::Library(_), Page::Library(_)) => true,
             (Page::People(from, a), Page::People(to, b)) => {
@@ -30,7 +36,7 @@ impl Root {
         self.page = page;
         if !sibling {
             self.fades.jump(PAGE, 0.);
-            self.fades.tween(PAGE, 1., PAGE_FADE, 0.);
+            self.fades.glide(PAGE, 1., PAGE_FADE, 0.);
         }
         match page {
             Page::Track(id) if self.track_view.as_ref().is_none_or(|view| view.id != id) => {

@@ -5371,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "soundcloud"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5379,6 +5379,7 @@ dependencies = [
  "discord-rich-presence",
  "dispatch2",
  "embed-resource",
+ "flate2",
  "gpui",
  "gpui_platform",
  "hmac",

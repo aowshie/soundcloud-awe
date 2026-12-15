@@ -89,7 +89,9 @@ pub fn warn(en: &str, ru: &str) {
     }
 }
 
+/// Sets the window's icon and points pinned and other shortcuts at the same picture.
 pub fn set_icon(hwnd: isize, icon: AppIcon) {
+    super::shortcuts::sync(icon);
     let metric = |index| unsafe { GetSystemMetrics(index) }.clamp(16, 256) as u32;
     let sizes = [
         (0, ICON_SMALL, metric(SM_CXSMICON)),

@@ -76,7 +76,8 @@ icons!(
     "playlist_add",
     "station",
     "mail",
-    "trash"
+    "trash",
+    "lyrics"
 );
 
 impl AssetSource for Assets {

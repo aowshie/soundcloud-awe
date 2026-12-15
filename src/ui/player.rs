@@ -276,6 +276,16 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         }))
         .child(
             control(
+                "lyrics",
+                "icons/lyrics.svg",
+                HEART,
+                root.lyrics_open.then(theme::accent),
+                &root.fades,
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_lyrics(cx))),
+        )
+        .child(
+            control(
                 "like",
                 if liked {
                     "icons/heart_fill.svg"

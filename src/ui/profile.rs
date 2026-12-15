@@ -893,7 +893,6 @@ pub fn overlays(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             .child(
                 div()
                     .size(px(side))
-                    .mt(px((1. - amount) * 24.))
                     .rounded(px(24.))
                     .overflow_hidden()
                     .bg(theme::card())
@@ -978,7 +977,6 @@ fn editor_panel(editor: &Editor, root: &Root, cx: &mut Context<Root>) -> AnyElem
         .id("profile-editor-panel")
         .w(px(EDITOR_W))
         .max_h(px((root.viewport_h - 80.).max(320.)))
-        .mt(px((1. - amount) * 24.))
         .p(px(28.))
         .flex()
         .flex_col()
@@ -1247,7 +1245,6 @@ fn cropper_panel(cropper: &Cropper, root: &Root, cx: &mut Context<Root>) -> AnyE
     let percent = format!("{}%", (cropper.zoom * 100.).round() as i32);
     let panel = div()
         .id("profile-cropper-panel")
-        .mt(px((1. - amount) * 24.))
         .p(px(24.))
         .flex()
         .flex_col()

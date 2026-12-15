@@ -12,6 +12,7 @@ mod home;
 mod input;
 mod lazy;
 mod library;
+mod lyrics;
 mod menu;
 mod messages;
 mod navigation;
@@ -76,8 +77,7 @@ const FANS_LIMIT: usize = 12;
 pub const SET_ROWS: usize = 5;
 pub const HERO: f32 = 280.;
 const PAGE: &str = "page";
-const PAGE_FADE: Duration = Duration::from_millis(220);
-const PAGE_SHIFT: f32 = 8.;
+const PAGE_FADE: Duration = Duration::from_millis(260);
 const RESTART_THRESHOLD_MS: u64 = 3000;
 const STALE: Duration = Duration::from_secs(120);
 const LIBRARY_CONTEXTS: usize = 30;
@@ -337,6 +337,8 @@ pub struct Root {
     profile: profile::State,
     ambients: HashMap<String, (Arc<RenderImage>, Arc<RenderImage>)>,
     ambient_live: Cell<bool>,
+    /// Set while a karaoke line is filling, for full-rate frames.
+    karaoke_live: Cell<bool>,
     ambient_tick: bool,
     active: bool,
     polls: u32,
@@ -379,6 +381,11 @@ pub struct Root {
     audio: Audio,
     now: Option<NowPlaying>,
     status: Status,
+    /// When `status` last changed, to estimate the position between polls.
+    status_at: Instant,
+    lyrics_open: bool,
+    lyrics: HashMap<u64, lyrics::Fetched>,
+    lyric_view: lyrics::View,
     progress_bounds: Rc<Cell<Bounds<Pixels>>>,
     scrub: Option<f32>,
     shuffle: bool,
@@ -552,6 +559,7 @@ impl Root {
             profile: profile::State::default(),
             ambients: HashMap::new(),
             ambient_live: Cell::new(false),
+            karaoke_live: Cell::new(false),
             ambient_tick: false,
             active: true,
             polls: 0,
@@ -630,6 +638,10 @@ impl Root {
             updating: Updating::Idle,
             checked_at: None,
             settings_open: false,
+            status_at: Instant::now(),
+            lyrics_open: false,
+            lyrics: HashMap::new(),
+            lyric_view: lyrics::View::default(),
             settings_screen: settings::Screen::Main,
             rpc_details: cx
                 .new(|cx| input::TextInput::new("{title}", crate::settings::TEMPLATE_MAX, cx)),
@@ -1008,6 +1020,99 @@ impl Root {
         {
             shelf.items.retain(|item| !gone(item));
         }
+    }
+
+    /// Shows a like or unlike everywhere the account's likes are listed, right away rather
+    /// than on the next visit: the profile's Likes tab and side panel, the Likes page and the
+    /// library shelf, and the like counts.
+    fn reflect_like(&mut self, track: u64, liked: bool) {
+        let Some(own) = self.library.user_id else {
+            return;
+        };
+        let item = if liked { self.known_item(track) } else { None };
+        let is = |item: &Item| item.track_id == Some(track);
+        let apply = |list: &mut Vec<Item>, cap: Option<usize>| -> bool {
+            let had = list.iter().any(is);
+            if liked && !had {
+                let Some(item) = item.clone() else {
+                    return false;
+                };
+                list.insert(0, item);
+                if let Some(cap) = cap {
+                    list.truncate(cap);
+                }
+                true
+            } else if !liked && had {
+                list.retain(|item| !is(item));
+                true
+            } else {
+                false
+            }
+        };
+        let step = |count: &mut Option<u64>| {
+            if let Some(n) = count {
+                *n = if liked { *n + 1 } else { n.saturating_sub(1) };
+            }
+        };
+        // Callers only reflect real changes, so the counts move even for a track not listed.
+        if let Some(view) = self.user_view.as_mut().filter(|view| view.id == own) {
+            let cap = view.likes.len().max(3);
+            apply(&mut view.likes, Some(cap));
+            if let Some(list) = view.tabs.get_mut(&api::Tab::Likes) {
+                apply(list, None);
+            }
+            if let Some(profile) = view.profile.as_mut() {
+                step(&mut profile.likes);
+            }
+        }
+        if let Some(view) = self
+            .people_view
+            .as_mut()
+            .filter(|view| view.kind == People::Likes && view.id == own)
+        {
+            apply(&mut view.items, None);
+        }
+        if let Some(view) = self.likes_view.as_mut() {
+            apply(&mut view.items, None);
+        }
+        if let Some(shelf) = self
+            .library
+            .shelves
+            .iter_mut()
+            .find(|shelf| shelf.id == "likes")
+        {
+            apply(&mut shelf.items, None);
+        }
+        if let Some(account) = self.library.account.as_mut() {
+            step(&mut account.likes);
+        }
+    }
+
+    /// A track the app already shows somewhere, to list it as liked without a request.
+    fn known_item(&self, track: u64) -> Option<Item> {
+        let is = |item: &&Item| item.track_id == Some(track);
+        let now = self
+            .now
+            .as_ref()
+            .into_iter()
+            .flat_map(|now| now.queue.iter());
+        let user = self
+            .user_view
+            .iter()
+            .flat_map(|view| view.tabs.values().flatten().chain(&view.likes));
+        let people = self.people_view.iter().flat_map(|view| view.items.iter());
+        let likes = self.likes_view.iter().flat_map(|view| view.items.iter());
+        let shelves = self
+            .library
+            .shelves
+            .iter()
+            .flat_map(|shelf| shelf.items.iter());
+        now.chain(user)
+            .chain(people)
+            .chain(likes)
+            .chain(shelves)
+            .find(is)
+            .cloned()
     }
 
     fn mark_likes_stale(&mut self) {
@@ -2673,6 +2778,7 @@ impl Root {
         } else {
             self.library.liked.remove(&track);
         }
+        self.reflect_like(track, liked);
         cx.notify();
         self.perform(
             move |session| session.like_action(user, track, liked),
@@ -2690,6 +2796,7 @@ impl Root {
                     } else {
                         this.library.liked.insert(track);
                     }
+                    this.reflect_like(track, !liked);
                     return;
                 }
                 if !liked {
@@ -3692,6 +3799,7 @@ impl Render for Root {
         self.more_likes_if_near_end(cx);
         self.more_user_if_near_end(cx);
         self.more_people_if_near_end(cx);
+        self.lyrics_tick(cx);
         if self.ambient_live.replace(false) && !self.ambient_tick && window.is_window_active() {
             self.ambient_tick = true;
             cx.spawn(async move |this, cx| {
@@ -3723,7 +3831,6 @@ impl Render for Root {
             .flex()
             .flex_col()
             .opacity(shown)
-            .mt(px((1. - shown) * PAGE_SHIFT))
             .child(self.page_content(self.page, cx));
         let account = top_bar::Account {
             user_id: self.library.user_id,
@@ -3787,6 +3894,20 @@ impl Render for Root {
             .child(self.fades.driver())
             .child(self.zoom_driver(cx))
             .children(self.zoom_toast(window))
+            .children({
+                let shown = lyrics::amount(self);
+                (shown > 0.01)
+                    .then(|| lyrics::render(self, shown, cx))
+                    .flatten()
+            })
+            .when(
+                self.karaoke_live.replace(false) && window.is_window_active(),
+                |el| {
+                    // Letter fill needs every frame; the ambient tick is too coarse.
+                    window.request_animation_frame();
+                    el
+                },
+            )
             .children(player::render(self, cx))
             .when(panel > 0.01, |el| {
                 el.child(settings::overlay(self, panel, cx))

@@ -7,6 +7,7 @@ mod discord;
 mod http;
 mod i18n;
 mod lottie;
+mod lyrics;
 mod native;
 mod settings;
 mod storage;

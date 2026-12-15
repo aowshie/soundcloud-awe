@@ -436,7 +436,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .p(px(24.))
         .rounded(px(HERO_RADIUS))
         .bg(theme::glass())
-        .children(ambient(item.artwork.as_ref(), root))
+        .children(ambient(item.artwork.as_ref(), root, HERO_RADIUS))
         .child(
             div()
                 .flex_1()
@@ -1677,7 +1677,7 @@ fn hero_card(
         .child(art)
 }
 
-pub fn ambient(url: Option<&String>, root: &Root) -> Option<gpui::AnyElement> {
+pub fn ambient(url: Option<&String>, root: &Root, radius: f32) -> Option<gpui::AnyElement> {
     let url = url?;
     let (front, back) = root.ambients.get(url)?;
     let key = format!("ambient-{url}");
@@ -1702,7 +1702,7 @@ pub fn ambient(url: Option<&String>, root: &Root) -> Option<gpui::AnyElement> {
                 let _ = window.paint_image(
                     bounds,
                     place,
-                    gpui::Corners::all(px(HERO_RADIUS)),
+                    gpui::Corners::all(px(radius)),
                     image.clone(),
                     0,
                     false,
@@ -1736,7 +1736,7 @@ pub fn ambient(url: Option<&String>, root: &Root) -> Option<gpui::AnyElement> {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(HERO_RADIUS))
+                    .rounded(px(radius))
                     .bg(gpui::linear_gradient(
                         90.,
                         gpui::linear_color_stop(theme::shade(scrim + 0.15), 0.),
@@ -2169,7 +2169,7 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
     let hero = hero_card(
         left,
         artwork(art, HERO, 12.),
-        ambient(item.artwork.as_ref(), root),
+        ambient(item.artwork.as_ref(), root, HERO_RADIUS),
     );
     let own = item.user_id.is_some() && item.user_id == root.library.user_id;
     let set_id = crate::api::playlist_number(&item.id);

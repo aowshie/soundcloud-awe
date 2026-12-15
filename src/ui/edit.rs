@@ -1710,7 +1710,6 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         .id("entity-editor-panel")
         .w(px(PANEL_W))
         .max_h(px((root.viewport_h - 80.).max(320.)))
-        .mt(px((1. - amount) * 24.))
         .p(px(28.))
         .flex()
         .flex_col()

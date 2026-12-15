@@ -584,6 +584,7 @@ impl Root {
         if self.status.duration_ms > 0 && !self.starting() {
             let target = (self.status.duration_ms as f32 * ratio) as u64;
             self.status.position_ms = target;
+            self.status_at = std::time::Instant::now();
             self.audio.seek(target);
             cx.notify();
         }
@@ -618,8 +619,10 @@ impl Root {
                             || (!this.active && this.polls % BACKGROUND_POLLS != 0))
                     {
                         this.status = status;
+                        this.status_at = std::time::Instant::now();
                         return;
                     }
+                    this.status_at = std::time::Instant::now();
                     let finished = status.ended && !this.status.ended;
                     let failed = status.failed && !this.status.failed;
                     this.status = status;
