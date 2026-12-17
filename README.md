@@ -14,8 +14,11 @@ Download the latest release from the [Releases](../../releases) page.
 ## ✨ Features
 
 - **Native interface** drawn on the GPU, with no browser engine behind it: home, feed, likes, playlists, tracks with timed comments on the waveform, profiles, search and notifications
-- **Streaming playback** with queue, shuffle and repeat
-- **Discord Rich Presence**: track, artist, artwork and progress, with editable lines and a live preview in settings
+- **Streaming playback** with queue, shuffle and repeat, volume boost up to 250% and a bass boost
+- **Lyrics** in a full-window view: synced lines follow the song and fill word by word where real word timings exist, click a line to jump to it. Lyrics come from [LRCLIB](https://lrclib.net), Kugou and NetEase, and SoundCloud-style titles (`#`, `+`, `x`, `feat.`) are matched
+- **Equalizer**: eight bands on a live response curve, presets after Apple Music's, and a few silly ones (radio, telephone, 8-bit and more)
+- **Discord Rich Presence**: track, artist, artwork and progress, with editable lines and a live preview in settings. Optionally shows the line being sung in the member list
+- **Playlists**: covers from the first track, as on SoundCloud, a lock on private ones, and your own cover from the editor
 - **Streamer mode**: hides the window from screen sharing and recordings
 - **Light or dark theme**, macOS-style or Windows window buttons, four app icons
 - **Tray**: close to tray and start minimized
@@ -50,13 +53,18 @@ For a public update, raise the version in `Cargo.toml`, push the tag `v<version>
 
 - **Settings**: open the panel from the title bar. Press `Esc` to close it.
 - **Updates**: when a new version is out, a circled down arrow with a yellow dot appears in the title bar. Click it to install. You can turn off the startup check or check manually in Settings.
-- **Discord**: Discord must be running. The activity lines are set in Settings → Integrations.
+- **Lyrics**: the speech-bubble button in the player opens them. Scroll to look around; following resumes after a few seconds.
+- **Equalizer**: the sliders button in the player. Drag a band, or double-click it to reset it.
+- **Discord**: Discord must be running. The activity lines are set in Settings → Discord. Discord accepts about one update every 4 seconds, so with lyrics in the status, quick lines are skipped.
+
+Lyrics are looked up only while the lyrics view is open, or for every track while lyrics in the Discord status are on. The lookup sends the track's title, artist and length to LRCLIB, Kugou and NetEase. Kugou's song search runs over plain HTTP when its encrypted search finds nothing.
 
 ## 🛠 Built With
 
 - [GPUI](https://www.gpui.rs)
 - [rodio](https://github.com/RustAudio/rodio) and [Symphonia](https://github.com/pdeljanov/Symphonia)
 - [discord-rich-presence](https://github.com/vionya/discord-rich-presence)
+- Lyrics from [LRCLIB](https://lrclib.net), Kugou and NetEase
 
 ## 🤝 Contributing
 
