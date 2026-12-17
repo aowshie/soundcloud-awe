@@ -1,5 +1,5 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use discord_rich_presence::activity::{
     Activity, ActivityType, Assets, StatusDisplayType, Timestamps,
@@ -9,6 +9,10 @@ use crate::settings::StatusText;
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 
 const APP_ID: &str = "1090770350251458592";
+/// Discord takes about five activity updates per 20 seconds from a client and drops the rest;
+/// spacing them evenly keeps every update landing, each with the newest state.
+const SPACING: Duration = Duration::from_millis(4200);
+const RETRY: Duration = Duration::from_secs(15);
 
 #[derive(Clone, PartialEq)]
 pub struct Presence {
@@ -17,6 +21,8 @@ pub struct Presence {
     pub state: String,
     pub status: StatusText,
     pub artwork: Option<String>,
+    /// Shown when hovering the artwork.
+    pub hover: Option<String>,
     pub url: Option<String>,
     pub start_ms: Option<i64>,
     pub end_ms: Option<i64>,
@@ -49,7 +55,11 @@ fn send(client: &mut DiscordIpcClient, presence: &Option<Presence>) -> bool {
         .artwork
         .clone()
         .unwrap_or_else(|| "soundcloud-logo".to_owned());
+    let hover = presence.hover.as_deref().map(text);
     let mut assets = Assets::new().large_image(image.as_str());
+    if let Some(hover) = &hover {
+        assets = assets.large_text(hover.as_str());
+    }
     if let Some(url) = &presence.url {
         assets = assets.large_url(url.as_str());
     }
@@ -81,8 +91,15 @@ fn worker(receiver: Receiver<Option<Presence>>) {
     let mut client: Option<(String, DiscordIpcClient)> = None;
     let mut wanted: Option<Presence> = None;
     let mut dirty = false;
+    // Nothing goes out before this: the next free slot, or the next retry after a failure.
+    let mut next = Instant::now();
     loop {
-        match receiver.recv_timeout(Duration::from_secs(15)) {
+        let wait = if dirty {
+            next.saturating_duration_since(Instant::now())
+        } else {
+            RETRY
+        };
+        match receiver.recv_timeout(wait) {
             Ok(next) => {
                 wanted = next;
                 dirty = true;
@@ -96,7 +113,7 @@ fn worker(receiver: Receiver<Option<Presence>>) {
                 return;
             }
         }
-        if !dirty {
+        if !dirty || Instant::now() < next {
             continue;
         }
         let id = wanted
@@ -118,9 +135,11 @@ fn worker(receiver: Receiver<Option<Presence>>) {
                 client = Some((id, fresh));
             }
         }
+        next = Instant::now() + RETRY;
         if let Some((_, active)) = client.as_mut() {
             if send(active, &wanted) {
                 dirty = false;
+                next = Instant::now() + SPACING;
             } else {
                 client = None;
             }
@@ -191,6 +210,7 @@ pub fn build(
     playing: bool,
     position_ms: u64,
     duration_ms: u64,
+    lyric: Option<&str>,
 ) -> Option<Presence> {
     use crate::settings::{OnPause, Timer};
     if !cfg.enabled || (!playing && cfg.on_pause == OnPause::Hide) {
@@ -217,13 +237,25 @@ pub fn build(
             .join(" \u{b7} ");
         state = format!("\u{275a}\u{275a} {}", clock(position_ms));
     }
+    // The sung line takes the member list; what it replaces moves to the artwork's tooltip.
+    let mut status = cfg.status_text;
+    let mut hover = None;
+    if let Some(line) = lyric
+        .filter(|_| cfg.lyrics && playing)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        hover = Some(std::mem::replace(&mut state, line.to_owned())).filter(|s| !s.is_empty());
+        status = StatusText::State;
+    }
     let mut app_id: String = cfg.app_id.chars().filter(char::is_ascii_digit).collect();
     app_id.truncate(32);
     Some(Presence {
         app_id,
         details,
         state,
-        status: cfg.status_text,
+        status,
+        hover,
         artwork: track
             .artwork
             .clone()
@@ -232,4 +264,54 @@ pub fn build(
         start_ms,
         end_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track() -> crate::api::Item {
+        crate::api::Item {
+            id: "track:1".into(),
+            track_id: Some(1),
+            title: "Song".into(),
+            subtitle: "Artist".into(),
+            artwork: None,
+            duration_ms: 200_000,
+            waveform: None,
+            permalink: None,
+            plays: None,
+            likes: None,
+            reposts: None,
+            comments: None,
+            user_id: None,
+            created: String::new(),
+            genre: String::new(),
+            private: false,
+        }
+    }
+
+    #[test]
+    fn sung_line_takes_the_member_list_only_when_asked() {
+        let mut cfg = crate::settings::Discord {
+            state: "{artist}".into(),
+            ..Default::default()
+        };
+        let plain = build(&cfg, &track(), true, 0, 200_000, Some("hello there")).unwrap();
+        assert_eq!(plain.state, "Artist");
+        assert!(plain.hover.is_none());
+        cfg.lyrics = true;
+        let sung = build(&cfg, &track(), true, 0, 200_000, Some("hello there")).unwrap();
+        assert_eq!(sung.state, "hello there");
+        assert!(sung.status == StatusText::State);
+        assert_eq!(sung.hover.as_deref(), Some("Artist"));
+        // No line, or paused: the user's own choice.
+        let none = build(&cfg, &track(), true, 0, 200_000, None).unwrap();
+        assert!(none.status == cfg.status_text && none.state == "Artist");
+        cfg.on_pause = crate::settings::OnPause::Show;
+        let paused = build(&cfg, &track(), false, 0, 200_000, Some("hello")).unwrap();
+        assert!(!paused.state.contains("hello"));
+        // Discord's length limit holds for long lines.
+        assert!(text(&"a".repeat(500)).chars().count() <= 128);
+    }
 }

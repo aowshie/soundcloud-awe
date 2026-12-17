@@ -274,6 +274,22 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 }),
             )
         }))
+        .child({
+            let store = root.eq_view.button.clone();
+            let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0();
+            control(
+                "equalizer",
+                "icons/equalizer.svg",
+                HEART,
+                super::equalizer::button_icon(root),
+                &root.fades,
+            )
+            .relative()
+            .child(probe)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_equalizer(cx)))
+        })
         .child(
             control(
                 "lyrics",

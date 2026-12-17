@@ -4,6 +4,7 @@ mod api;
 mod assets;
 mod audio;
 mod discord;
+mod eq;
 mod http;
 mod i18n;
 mod lottie;

@@ -84,6 +84,9 @@ pub struct Item {
     pub user_id: Option<u64>,
     pub created: String,
     pub genre: String,
+    /// A private playlist or track, shown with a lock.
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Clone)]
@@ -372,6 +375,56 @@ struct RawItem {
     reposts_count: Option<u64>,
     genre: Option<String>,
     publisher_metadata: Option<RawPublisher>,
+    sharing: Option<String>,
+    /// A playlist's tracks; the first few come in full, the rest as bare ids.
+    tracks: Option<Vec<RawCoverTrack>>,
+}
+
+#[derive(Deserialize)]
+struct RawCoverTrack {
+    title: Option<String>,
+    artwork_url: Option<String>,
+    user: Option<RawUser>,
+}
+
+impl RawItem {
+    /// A playlist without its own artwork shows its first track's, as SoundCloud does:
+    /// the track's artwork, or else its uploader's avatar. `None` means the tracks are unknown.
+    fn first_track_cover(&self) -> Option<Option<&str>> {
+        let first = self.tracks.as_ref()?.first();
+        let Some(first) = first else {
+            return Some(None);
+        };
+        first.title.as_ref()?;
+        Some(
+            first.artwork_url.as_deref().or(first
+                .user
+                .as_ref()
+                .and_then(|user| user.avatar_url.as_deref())),
+        )
+    }
+
+    fn needs_cover(&self) -> bool {
+        // Library entries may come without a kind; system playlists always have artwork.
+        !matches!(self.kind.as_deref(), Some("track" | "system-playlist"))
+            && self.artwork_url.is_none()
+            && self.calculated_artwork_url.is_none()
+            && self.first_track_cover().is_none()
+    }
+}
+
+/// First-track covers found for playlists, by id, with their sharing, so reopening the library
+/// does not look them up again.
+#[allow(clippy::type_complexity)]
+static COVERS: std::sync::Mutex<Option<HashMap<u64, (Option<String>, Option<String>)>>> =
+    std::sync::Mutex::new(None);
+const COVERS_MAX: usize = 512;
+
+impl RawItem {
+    fn take_cover(&mut self, (cover, sharing): (Option<String>, Option<String>)) {
+        self.calculated_artwork_url = cover;
+        self.sharing = self.sharing.take().or(sharing);
+    }
 }
 
 #[derive(Deserialize)]
@@ -1431,12 +1484,17 @@ impl Session {
                 path.push_str(next);
             }
             let page = self.get::<Page<RawLibraryEntry>>(&path).ok()?;
-            for entry in page.collection {
-                let kind = entry.kind.unwrap_or_default();
-                let system = entry.system_playlist.is_some();
-                let Some(mut raw) = entry.playlist.or(entry.system_playlist) else {
-                    continue;
-                };
+            let mut entries: Vec<(String, bool, RawItem)> = page
+                .collection
+                .into_iter()
+                .filter_map(|entry| {
+                    let system = entry.system_playlist.is_some();
+                    let raw = entry.playlist.or(entry.system_playlist)?;
+                    Some((entry.kind.unwrap_or_default(), system, raw))
+                })
+                .collect();
+            self.fill_covers(entries.iter_mut().map(|(_, _, raw)| raw));
+            for (kind, system, mut raw) in entries {
                 if raw.kind.is_none() {
                     raw.kind = Some(
                         if system {
@@ -1467,6 +1525,57 @@ impl Session {
             }
         }
         Some(collection)
+    }
+
+    /// The library lists playlists without their tracks, so a playlist with no artwork of its
+    /// own is looked up to show its first track's, a few at a time.
+    fn fill_covers<'a>(&self, raws: impl Iterator<Item = &'a mut RawItem>) {
+        const AT_ONCE: usize = 6;
+        const MOST: usize = 60;
+        let id = |raw: &RawItem| raw.id.as_ref().and_then(serde_json::Value::as_u64);
+        let mut wanted: Vec<&mut RawItem> = Vec::new();
+        {
+            let known = COVERS.lock().ok();
+            for raw in raws.filter(|raw| raw.needs_cover()) {
+                let found = known
+                    .as_ref()
+                    .and_then(|known| known.as_ref()?.get(&id(raw)?).cloned());
+                match found {
+                    Some(cover) => raw.take_cover(cover),
+                    None if wanted.len() < MOST && id(raw).is_some() => wanted.push(raw),
+                    None => {}
+                }
+            }
+        }
+        for batch in wanted.chunks_mut(AT_ONCE) {
+            std::thread::scope(|scope| {
+                for raw in batch.iter_mut() {
+                    let Some(playlist) = id(raw) else {
+                        continue;
+                    };
+                    scope.spawn(move || {
+                        let Ok(full) = self.get::<RawItem>(&format!("/playlists/{playlist}"))
+                        else {
+                            return;
+                        };
+                        let cover = (
+                            full.artwork_url
+                                .clone()
+                                .or(full.first_track_cover().flatten().map(str::to_owned)),
+                            full.sharing.clone(),
+                        );
+                        if let Ok(mut known) = COVERS.lock() {
+                            let known = known.get_or_insert_with(HashMap::new);
+                            if known.len() >= COVERS_MAX {
+                                known.clear();
+                            }
+                            known.insert(playlist, cover.clone());
+                        }
+                        raw.take_cover(cover);
+                    });
+                }
+            });
+        }
     }
 
     pub fn play_history(&self, limit: usize) -> Option<Vec<Item>> {
@@ -1931,6 +2040,7 @@ fn item(raw: RawItem) -> Option<Item> {
         .artwork_url
         .as_deref()
         .or(raw.calculated_artwork_url.as_deref())
+        .or(raw.first_track_cover().flatten())
         .or(user.and_then(|user| user.avatar_url.as_deref()))
         .and_then(artwork_url);
     let track_id = match (kind, &raw.id) {
@@ -1960,6 +2070,7 @@ fn item(raw: RawItem) -> Option<Item> {
         user_id: user.and_then(|user| user.id),
         created: clean(raw.created_at.as_deref().unwrap_or_default(), 32),
         genre: clean(raw.genre.as_deref().unwrap_or_default(), 40),
+        private: raw.sharing.as_deref() == Some("private"),
     })
 }
 
@@ -2195,6 +2306,29 @@ fn clean(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_cover_comes_from_first_track() {
+        let parse = |json: &str| item(serde_json::from_str::<RawItem>(json).unwrap()).unwrap();
+        let user = r#""user":{"id":1,"username":"wtm","avatar_url":"https://i1.sndcdn.com/avatars-me-large.jpg"}"#;
+        let own = parse(&format!(
+            r#"{{"kind":"playlist","id":5,"title":"[","sharing":"private",{user},
+            "artwork_url":null,"tracks":[{{"id":9,"title":"t","artwork_url":"https://i1.sndcdn.com/artworks-first-large.jpg"}}]}}"#
+        ));
+        assert!(own.artwork.unwrap().contains("artworks-first"));
+        assert!(own.private);
+        let bare = parse(&format!(
+            r#"{{"kind":"playlist","id":5,"title":"B)",{user},
+            "tracks":[{{"id":9,"title":"t","user":{{"avatar_url":"https://i1.sndcdn.com/avatars-up-large.jpg"}}}}]}}"#
+        ));
+        assert!(bare.artwork.unwrap().contains("avatars-up"));
+        assert!(!bare.private);
+        let stub: RawItem = serde_json::from_str(&format!(
+            r#"{{"kind":"playlist","id":5,"title":"x",{user},"tracks":[{{"id":9}}]}}"#
+        ))
+        .unwrap();
+        assert!(stub.needs_cover());
+    }
 
     #[test]
     fn ignore_repeated_or_invalid_page_cursors() {

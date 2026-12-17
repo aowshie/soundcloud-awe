@@ -445,6 +445,15 @@ fn tile(
                 .flex()
                 .items_center()
                 .gap(px(6.))
+                .when(item.private, |el| {
+                    el.child(
+                        svg()
+                            .flex_none()
+                            .path("icons/lock.svg")
+                            .size(px(12.))
+                            .text_color(theme::fg_3()),
+                    )
+                })
                 .when(liked, |el| {
                     el.child(
                         svg()

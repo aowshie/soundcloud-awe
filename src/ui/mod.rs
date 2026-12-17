@@ -5,6 +5,7 @@ mod cache;
 mod connect;
 mod cover;
 mod edit;
+mod equalizer;
 mod fade;
 mod feed;
 mod field;
@@ -386,6 +387,7 @@ pub struct Root {
     lyrics_open: bool,
     lyrics: HashMap<u64, lyrics::Fetched>,
     lyric_view: lyrics::View,
+    eq_view: equalizer::View,
     progress_bounds: Rc<Cell<Bounds<Pixels>>>,
     scrub: Option<f32>,
     shuffle: bool,
@@ -642,6 +644,7 @@ impl Root {
             lyrics_open: false,
             lyrics: HashMap::new(),
             lyric_view: lyrics::View::default(),
+            eq_view: equalizer::View::default(),
             settings_screen: settings::Screen::Main,
             rpc_details: cx
                 .new(|cx| input::TextInput::new("{title}", crate::settings::TEMPLATE_MAX, cx)),
@@ -3478,6 +3481,7 @@ impl Root {
     }
 
     fn sync_discord(&mut self) {
+        let lyric = self.discord_lyric();
         let track = self
             .now
             .as_ref()
@@ -3495,6 +3499,7 @@ impl Root {
                 self.status.playing,
                 self.status.position_ms,
                 duration,
+                lyric.as_deref(),
             )
         });
         self.discord.set(presence);
@@ -3909,6 +3914,7 @@ impl Render for Root {
                 },
             )
             .children(player::render(self, cx))
+            .children(equalizer::render(self, cx))
             .when(panel > 0.01, |el| {
                 el.child(settings::overlay(self, panel, cx))
             })

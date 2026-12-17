@@ -74,8 +74,24 @@ impl Root {
 
     /// Keeps the open view supplied: lyrics for the current track, its backdrop, and the end of
     /// a manual scroll.
+    /// The line being sung, for the Discord status when that is turned on.
+    pub(super) fn discord_lyric(&self) -> Option<String> {
+        let discord = &self.settings.discord;
+        if !discord.enabled || !discord.lyrics || !self.status.playing {
+            return None;
+        }
+        let lyrics = self.current_lyrics()?;
+        let position =
+            self.status.position_ms + self.status_at.elapsed().as_millis().min(1000) as u64;
+        let line = &lyrics.lines[lyrics.active(position)?];
+        (!line.is_break()).then(|| line.text.clone())
+    }
+
     pub(super) fn lyrics_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.lyrics_open {
+        // Lyrics load for the open lyrics screen, or for the Discord status.
+        let discord = &self.settings.discord;
+        let for_discord = discord.enabled && discord.lyrics;
+        if !self.lyrics_open && !for_discord {
             return;
         }
         let Some(item) = self
@@ -87,6 +103,7 @@ impl Root {
             return;
         };
         if let Some(art) = item.artwork.clone()
+            && self.lyrics_open
             && self.lyric_view.hero.as_ref() != Some(&art)
         {
             self.lyric_view.hero = Some(art.clone());
@@ -102,7 +119,7 @@ impl Root {
         let Some(track) = item.track_id else {
             return;
         };
-        if self.lyric_view.track != Some(track) {
+        if self.lyrics_open && self.lyric_view.track != Some(track) {
             self.lyric_view.track = Some(track);
             self.lyric_view.manual = None;
             self.lyric_view.wheel_at = None;

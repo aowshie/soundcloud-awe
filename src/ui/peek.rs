@@ -13,8 +13,14 @@ use crate::theme;
 
 const OPEN_AFTER: Duration = Duration::from_millis(280);
 const CLOSE_AFTER: Duration = Duration::from_millis(90);
-const GAP: f32 = 4.;
-const HEIGHT: f32 = 300.;
+const GAP: f32 = 8.;
+/// Until the card has been measured once.
+const HEIGHT: f32 = 240.;
+/// The card fades in and drifts a few pixels away from the name, as iOS popovers do.
+const SHOW: Duration = Duration::from_millis(190);
+const HIDE: Duration = Duration::from_millis(130);
+const DRIFT: f32 = 5.;
+const OPEN: &str = "peek-open";
 const WIDTH: f32 = 220.;
 const AVATAR: f32 = 96.;
 const EDGE: f32 = 8.;
@@ -28,6 +34,9 @@ pub struct Peek {
     card: Rc<Cell<bool>>,
     cards: std::collections::HashMap<u64, Profile>,
     loading: Option<u64>,
+    /// The user whose card is drawn, kept while it fades out.
+    shown: Cell<Option<u64>>,
+    height: Rc<Cell<f32>>,
 }
 
 impl Root {
@@ -69,6 +78,7 @@ impl Root {
 
     pub(super) fn dismiss_peek(&mut self) {
         self.peek.user = None;
+        self.peek.shown.set(None);
         self.peek.link.set(None);
         self.peek.card.set(false);
     }
@@ -141,18 +151,45 @@ pub fn hover(
 }
 
 pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
-    let user = root.peek.user?;
-    let profile = root.peek.cards.get(&user)?;
-    let at = root.peek.at;
-    let x = f32::from(at.origin.x)
+    let peek = &root.peek;
+    // Shown once the profile is in, so the card never pops in empty.
+    let wanted = peek.user.filter(|user| peek.cards.contains_key(user));
+    if let Some(user) = wanted
+        && peek.shown.get() != Some(user)
+    {
+        root.fades.jump(OPEN, 0.);
+        peek.shown.set(Some(user));
+    }
+    let user = peek.shown.get()?;
+    let target = if wanted.is_some() { 1. } else { 0. };
+    let time = if wanted.is_some() { SHOW } else { HIDE };
+    root.fades.glide(OPEN, target, time, 0.);
+    let open = root.fades.value_or(OPEN, 0.);
+    if wanted.is_none() && open <= 0.01 {
+        peek.shown.set(None);
+        return None;
+    }
+    let profile = peek.cards.get(&user)?;
+    let eased = 1. - (1. - open).powi(3);
+    let at = peek.at;
+    // Centred on the name, kept inside the window, and on whichever side has room.
+    let x = (f32::from(at.center().x) - WIDTH / 2.)
         .min(root.viewport - WIDTH - EDGE)
         .max(EDGE);
-    let below = f32::from(at.bottom()) + GAP;
-    let y = if below + HEIGHT > root.viewport_h - EDGE {
-        (f32::from(at.top()) - GAP - HEIGHT).max(EDGE)
-    } else {
-        below
+    let height = match peek.height.get() {
+        0. => HEIGHT,
+        measured => measured,
     };
+    let room_below = root.viewport_h - EDGE - (f32::from(at.bottom()) + GAP);
+    let room_above = f32::from(at.top()) - GAP - EDGE;
+    let below = room_below >= height || room_below >= room_above;
+    let drift = DRIFT * (1. - eased);
+    let (y, corner) = if below {
+        (f32::from(at.bottom()) + GAP - drift, gpui::Anchor::TopLeft)
+    } else {
+        (f32::from(at.top()) - GAP + drift, gpui::Anchor::BottomLeft)
+    };
+    let measured = peek.height.clone();
     let card = root.peek.card.clone();
     let entity = cx.weak_entity();
     let place = [profile.city.as_str(), profile.country.as_str()]
@@ -165,95 +202,114 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     let hover = root.fades.value(&key);
     Some(
         gpui::deferred(
-            gpui::anchored().position(gpui::point(px(x), px(y))).child(
-                div()
-                    .id("user-peek")
-                    .w(px(WIDTH))
-                    .p(px(18.))
-                    .rounded(px(16.))
-                    .overflow_hidden()
-                    .occlude()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(10.))
-                    .on_hover(move |inside: &bool, _: &mut Window, cx: &mut App| {
-                        card.set(*inside);
-                        if !*inside {
+            gpui::anchored()
+                .position(gpui::point(px(x), px(y)))
+                .anchor(corner)
+                .snap_to_window_with_margin(px(EDGE))
+                .child(
+                    div()
+                        .id("user-peek")
+                        .w(px(WIDTH))
+                        .opacity(eased)
+                        .p(px(18.))
+                        .rounded(px(16.))
+                        .overflow_hidden()
+                        .occlude()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .on_hover(move |inside: &bool, _: &mut Window, cx: &mut App| {
+                            card.set(*inside);
                             entity
-                                .update(cx, |this, cx| this.schedule_peek_close(cx))
+                                .update(cx, |this, cx| {
+                                    if !*inside {
+                                        this.schedule_peek_close(cx);
+                                    } else if this.peek.user.is_none() {
+                                        // Caught while fading out: stay.
+                                        this.peek.user = Some(user);
+                                        cx.notify();
+                                    }
+                                })
                                 .ok();
-                        }
-                    })
-                    .child(super::popover(16., 1.))
-                    .child(
-                        div()
-                            .id("peek-avatar")
-                            .size(px(AVATAR))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.dismiss_peek();
-                                this.open(Page::User(user), cx)
-                            }))
-                            .child(artwork(
-                                root.image(profile.avatar.as_ref(), AVATAR),
-                                AVATAR,
-                                AVATAR / 2.,
-                            )),
-                    )
-                    .child(
-                        root.fades
-                            .pressable(div().id(key.clone()), &key)
-                            .max_w_full()
-                            .truncate()
-                            .cursor_pointer()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme::mix(theme::fg(), theme::fg_2(), hover * 0.4))
-                            .on_hover(root.fades.hover(key))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.dismiss_peek();
-                                this.open(Page::User(user), cx)
-                            }))
-                            .child(profile.name.clone()),
-                    )
-                    .children(profile.followers.map(|followers| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_size(px(13.))
-                            .text_color(theme::fg_2())
-                            .child(
-                                svg()
-                                    .path("icons/user.svg")
-                                    .size(px(13.))
-                                    .text_color(theme::fg_3()),
+                        })
+                        .child(
+                            canvas(
+                                move |bounds, _, _| measured.set(f32::from(bounds.size.height)),
+                                |_, _, _, _| {},
                             )
-                            .child(super::feed::compact(followers))
-                    }))
-                    .when(!place.is_empty(), |el| {
-                        el.child(
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(super::popover(16., eased))
+                        .child(
                             div()
+                                .id("peek-avatar")
+                                .size(px(AVATAR))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.dismiss_peek();
+                                    this.open(Page::User(user), cx)
+                                }))
+                                .child(artwork(
+                                    root.image(profile.avatar.as_ref(), AVATAR),
+                                    AVATAR,
+                                    AVATAR / 2.,
+                                )),
+                        )
+                        .child(
+                            root.fades
+                                .pressable(div().id(key.clone()), &key)
                                 .max_w_full()
                                 .truncate()
-                                .text_size(px(13.))
-                                .text_color(theme::fg_3())
-                                .child(place),
+                                .cursor_pointer()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme::mix(theme::fg(), theme::fg_2(), hover * 0.4))
+                                .on_hover(root.fades.hover(key))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.dismiss_peek();
+                                    this.open(Page::User(user), cx)
+                                }))
+                                .child(profile.name.clone()),
                         )
-                    })
-                    .when(!own && root.library.user_id.is_some(), |el| {
-                        el.child(div().pt(px(4.)).child(super::side::follow_button(
-                            "peek-follow".into(),
-                            user,
-                            "Follow",
-                            root,
-                            cx,
-                        )))
-                    }),
-            ),
+                        .children(profile.followers.map(|followers| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_size(px(13.))
+                                .text_color(theme::fg_2())
+                                .child(
+                                    svg()
+                                        .path("icons/user.svg")
+                                        .size(px(13.))
+                                        .text_color(theme::fg_3()),
+                                )
+                                .child(super::feed::compact(followers))
+                        }))
+                        .when(!place.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(theme::fg_3())
+                                    .child(place),
+                            )
+                        })
+                        .when(!own && root.library.user_id.is_some(), |el| {
+                            el.child(div().pt(px(4.)).child(super::side::follow_button(
+                                "peek-follow".into(),
+                                user,
+                                "Follow",
+                                root,
+                                cx,
+                            )))
+                        }),
+                ),
         )
         .with_priority(2)
         .into_any_element(),

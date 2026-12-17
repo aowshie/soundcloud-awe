@@ -686,8 +686,17 @@ impl Root {
         } else {
             Vec::new()
         };
+        // Without artwork of its own, a playlist shows its first track's, so the editor does too.
+        let first = &raw["tracks"][0];
         let artwork = raw["artwork_url"]
             .as_str()
+            .or_else(|| {
+                playlist.then(|| {
+                    first["artwork_url"]
+                        .as_str()
+                        .or(first["user"]["avatar_url"].as_str())
+                })?
+            })
             .filter(|url| url.starts_with("https://"))
             .map(|url| url.replace("-large.", "-t500x500."));
         if let Some(url) = artwork.clone() {

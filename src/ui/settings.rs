@@ -79,7 +79,7 @@ fn glyph(path: &'static str) -> gpui::Svg {
         .text_color(theme::fg_2())
 }
 
-fn toggle(
+pub(super) fn toggle(
     id: &'static str,
     on: bool,
     root: &Root,
@@ -1060,6 +1060,7 @@ fn preview(root: &Root) -> AnyElement {
             root.status.playing,
             root.status.position_ms,
             duration,
+            root.discord_lyric().as_deref(),
         )
     });
     let card = div()
@@ -1387,6 +1388,28 @@ fn discord_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
                 ),
             ],
             None,
+            root,
+            cx,
+        ))
+        .child(section(
+            None,
+            false,
+            vec![row(
+                "icons/lyrics.svg",
+                tr("Lyrics in member list", "Текст песни в списке участников"),
+                toggle("rpc-lyrics", d.lyrics, root, cx, |s, v| {
+                    s.discord.lyrics = v
+                }),
+            )],
+            Some(tr(
+                "Shows the line being sung while synced lyrics play; otherwise, the choice above. \
+                 Discord takes an update about every 4 seconds, so quick lines are skipped. \
+                 Track names are sent to lyrics services.",
+                "Показывает строку, которую сейчас поют, если у трека есть синхронизированный \
+                 текст; иначе то, что выбрано выше. Discord принимает обновление примерно раз в \
+                 4 секунды, поэтому быстрые строки пропускаются. Названия треков уходят в \
+                 сервисы текстов.",
+            )),
             root,
             cx,
         ));

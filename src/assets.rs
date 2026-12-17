@@ -35,6 +35,8 @@ icons!(
     "queue",
     "heart",
     "heart_fill",
+    "lock",
+    "equalizer",
     "set_dock",
     "link",
     "logo",

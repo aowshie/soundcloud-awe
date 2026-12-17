@@ -433,6 +433,7 @@ struct QueueSource {
     gain: f32,
     ceiling: f32,
     shelf: Shelf,
+    eq: crate::eq::Equalizer,
     leveler: Leveler,
 }
 
@@ -461,13 +462,18 @@ impl Iterator for QueueSource {
             let bass = BASS.load(Ordering::Relaxed);
             self.ceiling = ceiling(self.gain, bass);
             self.shelf.target = if bass { 1. } else { 0. };
+            self.eq.update();
         }
         let mut sample = self.chunk[self.cursor];
         self.cursor += 1;
         let channel = self.shelf.step();
-        let shaped = !self.shelf.idle();
+        let mut shaped = !self.shelf.idle();
         if shaped {
             sample = self.shelf.process(channel, sample);
+        }
+        if !self.eq.idle() {
+            sample = self.eq.process(channel, sample);
+            shaped = true;
         }
         if shaped || self.gain > 1. || !self.leveler.idle() {
             return Some(
@@ -604,6 +610,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 gain: 1.,
                 ceiling: CEILING,
                 shelf: Shelf::new(rate.get(), channels.get() as usize),
+                eq: crate::eq::Equalizer::new(rate.get(), channels.get() as usize),
                 leveler: Leveler::new(rate.get(), channels.get() as usize),
             });
             playback.attached = true;

@@ -10,6 +10,7 @@ pub fn russian() -> bool {
 pub fn apply(settings: &Settings) {
     RUSSIAN.store(settings.general.language == Lang::Ru, Ordering::Relaxed);
     crate::theme::set_light(settings.theme == Theme::Light);
+    crate::eq::set(settings.equalizer.active());
 }
 
 use serde::{Deserialize, Serialize};
@@ -189,6 +190,8 @@ pub struct Discord {
     pub timer: Timer,
     pub on_pause: OnPause,
     pub status_text: StatusText,
+    /// Shows the line being sung in the member list while synced lyrics play.
+    pub lyrics: bool,
 }
 
 impl Default for Discord {
@@ -201,11 +204,46 @@ impl Default for Discord {
             timer: Timer::Remaining,
             on_pause: OnPause::Hide,
             status_text: StatusText::Details,
+            lyrics: false,
         }
     }
 }
 
 pub const TEMPLATE_MAX: usize = 128;
+
+/// The equalizer: on or off, and the bands, named after a preset unless edited by hand.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Equalizer {
+    pub on: bool,
+    /// A preset's name, or empty for the user's own curve.
+    pub preset: String,
+    pub gains: [f32; crate::eq::BANDS],
+    /// The preset whose character (band limits, crunch) plays: kept when the curve is then
+    /// edited by hand, so "Radio" stays radio.
+    pub effect: String,
+}
+
+impl Default for Equalizer {
+    fn default() -> Self {
+        Self {
+            on: false,
+            preset: "Flat".into(),
+            gains: [0.; crate::eq::BANDS],
+            effect: String::new(),
+        }
+    }
+}
+
+impl Equalizer {
+    pub fn active(&self) -> Option<([f32; crate::eq::BANDS], crate::eq::Character)> {
+        self.on.then(|| (self.gains, self.character()))
+    }
+
+    pub fn character(&self) -> crate::eq::Character {
+        crate::eq::character(&self.effect)
+    }
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -222,6 +260,7 @@ pub struct Settings {
     pub discord: Discord,
     pub volume: Option<f32>,
     pub zoom: Option<f32>,
+    pub equalizer: Equalizer,
 }
 
 const LIMIT: u64 = 256 * 1024;
