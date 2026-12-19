@@ -13,7 +13,7 @@ Download the latest release from the [Releases](../../releases) page.
 
 ## ✨ Features
 
-- **Native interface** drawn on the GPU, with no browser engine behind it: home, feed, likes, playlists, tracks with timed comments on the waveform, profiles, search and notifications
+- **Native interface** drawn on the GPU, with no browser engine behind it: home, feed, likes, playlists, tracks with timed comments on the waveform, profiles, search with suggestions and notifications
 - **Streaming playback** with queue, shuffle and repeat, volume boost up to 250% and a bass boost
 - **Lyrics** in a full-window view: synced lines follow the song and fill word by word where real word timings exist, click a line to jump to it. Lyrics come from [LRCLIB](https://lrclib.net), Kugou and NetEase, and SoundCloud-style titles (`#`, `+`, `x`, `feat.`) are matched
 - **Equalizer**: eight bands on a live response curve, presets after Apple Music's, and a few silly ones (radio, telephone, 8-bit and more)

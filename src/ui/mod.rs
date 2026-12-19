@@ -28,6 +28,7 @@ mod settings;
 mod side;
 mod sign_in;
 mod slider;
+mod suggest;
 mod switch;
 mod top_bar;
 mod volume;
@@ -449,6 +450,7 @@ pub struct Root {
     user_view: Option<UserView>,
     search_view: Option<SearchView>,
     search_input: gpui::Entity<input::TextInput>,
+    suggest: suggest::Suggest,
     likes_view: Option<LikesView>,
     likes_filter: gpui::Entity<input::TextInput>,
     library_filter: gpui::Entity<input::TextInput>,
@@ -679,6 +681,7 @@ impl Root {
             suggested_offset: 0,
             user_view: None,
             search_view: None,
+            suggest: Default::default(),
             search_input: cx.new(|cx| {
                 input::TextInput::new(crate::i18n::tr("Search or paste a link"), SEARCH_MAX, cx)
             }),
@@ -3651,7 +3654,7 @@ impl Root {
     }
 
     fn outside_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.field_hovered.get() {
+        if self.field_hovered.get() || self.suggest.contains(window.mouse_position()) {
             return;
         }
         window.focus(&self.focus, cx);
@@ -3805,6 +3808,7 @@ impl Render for Root {
         self.more_user_if_near_end(cx);
         self.more_people_if_near_end(cx);
         self.lyrics_tick(cx);
+        self.suggest_tick(cx);
         if self.ambient_live.replace(false) && !self.ambient_tick && window.is_window_active() {
             self.ambient_tick = true;
             cx.spawn(async move |this, cx| {

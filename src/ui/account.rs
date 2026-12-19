@@ -108,6 +108,7 @@ impl Root {
         self.chat = Default::default();
         self.profile = Default::default();
         self.peek = Default::default();
+        self.suggest = Default::default();
         self.comment.track = None;
         self.comment.reply = None;
         self.comment.reply_at = None;

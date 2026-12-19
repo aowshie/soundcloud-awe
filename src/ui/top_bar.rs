@@ -269,7 +269,8 @@ fn edge_probe(
 fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElement {
     let fades = &root.fades;
     let input = root.search_input.read(cx);
-    let open = input.focus_handle().is_focused(window) || !input.text().is_empty();
+    let focused = input.focus_handle().is_focused(window);
+    let open = focused || !input.text().is_empty();
     let target = if open { 1. } else { 0. };
     fades.glide("search-open", target, Duration::from_millis(340), target);
     let (nav, account, _) = root.bar_room.get();
@@ -300,33 +301,38 @@ fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElem
     let hovered = root.field_hovered.clone();
     let fade = fades.hover("search");
     let focus = root.search_input.read(cx).focus_handle().clone();
-    let field = div()
-        .id("search")
-        .on_hover(move |inside: &bool, window: &mut Window, cx: &mut App| {
-            hovered.set(*inside);
-            fade(inside, window, cx)
-        })
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .w(px(width))
-        .h(px(36.))
-        .px(px(12.))
-        .rounded_full()
-        .cursor_text()
-        .occlude()
-        .on_click(move |_, window, cx| window.focus(&focus, cx))
-        .on_action(
-            cx.listener(|this, _: &super::input::Submit, window, cx| this.run_search(window, cx)),
-        )
-        .on_action(cx.listener(|this, _: &super::input::Cancel, window, cx| {
-            window.focus(&this.focus, cx);
-            cx.notify();
-        }))
-        .child(glass(18., fades.value("search")))
-        .child(icon("icons/search.svg", 16.).text_color(theme::fg_3()))
-        .child(root.search_input.clone());
+    let field =
+        div()
+            .id("search")
+            .on_hover(move |inside: &bool, window: &mut Window, cx: &mut App| {
+                hovered.set(*inside);
+                fade(inside, window, cx)
+            })
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .w(px(width))
+            .h(px(36.))
+            .px(px(12.))
+            .rounded_full()
+            .cursor_text()
+            .occlude()
+            .on_click(move |_, window, cx| window.focus(&focus, cx))
+            .on_action(cx.listener(|this, _: &super::input::Submit, window, cx| {
+                this.submit_search(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &super::input::Cancel, window, cx| {
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }))
+            .child(glass(18., fades.value("search")))
+            .child(icon("icons/search.svg", 16.).text_color(theme::fg_3()))
+            .on_key_down(
+                cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.suggest_key(event, cx)),
+            )
+            .child(root.search_input.clone())
+            .children(super::suggest::render(root, focused, cx));
     div()
         .absolute()
         .top_0()

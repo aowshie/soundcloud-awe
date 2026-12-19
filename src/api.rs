@@ -442,6 +442,12 @@ struct RawComment {
 }
 
 #[derive(Deserialize)]
+struct RawCompletion {
+    query: Option<String>,
+    output: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct RawProfile {
     id: Option<u64>,
     username: Option<String>,
@@ -1062,6 +1068,26 @@ impl Session {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// SoundCloud's completions for a search being typed.
+    pub fn search_suggestions(&self, text: &str) -> Result<Vec<String>, ApiError> {
+        let text = encode(text);
+        let page =
+            self.get::<Page<RawCompletion>>(&format!("/search/queries?q={text}&limit=10"))?;
+        Ok(page
+            .collection
+            .into_iter()
+            .filter_map(|raw| raw.query.or(raw.output))
+            .map(|query| clean(&query, 100))
+            .filter(|query| !query.trim().is_empty())
+            .collect())
+    }
+
+    /// The people the user follows, in short, for finding them by name.
+    pub fn shortcuts(&self) -> Result<Vec<Profile>, ApiError> {
+        self.get::<Page<RawProfile>>("/me/shortcuts/followings")
+            .map(|page| page.collection.into_iter().filter_map(profile).collect())
     }
 
     pub fn search_section(&self, query: &str, kind: SearchKind) -> Result<Found, ApiError> {
@@ -2306,6 +2332,15 @@ fn clean(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore]
+    fn completions_load() {
+        for text in ["aow", "кино", "a & b"] {
+            let found = Session::new(None).search_suggestions(text).unwrap();
+            println!("COMPLETIONS {text}: {found:?}");
+        }
+    }
 
     #[test]
     fn playlist_cover_comes_from_first_track() {
