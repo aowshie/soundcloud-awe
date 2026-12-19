@@ -70,16 +70,16 @@ Lyrics are looked up only while the lyrics view is open, or for every track whil
 
 If SoundCloud is blocked by your ISP, add the following domains to lists/list-general-user.txt in zapret-discord-youtube, one per line:
 
-soundcloud.com
-soundcloud.cloud
-sndcdn.com
-captcha-delivery.com
-datadome.co
-lrclib.net
-music.163.com
-kugou.com
-github.com
-githubusercontent.com
+- soundcloud.com
+- soundcloud.cloud
+- sndcdn.com
+- captcha-delivery.com
+- datadome.co
+- lrclib.net
+- music.163.com
+- kugou.com
+- github.com
+- githubusercontent.com
 
 ## 🤝 Contributing
 
