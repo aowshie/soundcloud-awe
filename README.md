@@ -66,6 +66,21 @@ Lyrics are looked up only while the lyrics view is open, or for every track whil
 - [discord-rich-presence](https://github.com/vionya/discord-rich-presence)
 - Lyrics from [LRCLIB](https://lrclib.net), Kugou and NetEase
 
+## 🇷🇺 Zapret
+
+If SoundCloud is blocked by your ISP, add the following domains to lists/list-general-user.txt in zapret-discord-youtube, one per line:
+
+soundcloud.com
+soundcloud.cloud
+sndcdn.com
+captcha-delivery.com
+datadome.co
+lrclib.net
+music.163.com
+kugou.com
+github.com
+githubusercontent.com
+
 ## 🤝 Contributing
 
 Issues and pull requests are welcome. Please keep changes small and focused, and check that `cargo clippy` and `cargo test` pass.
