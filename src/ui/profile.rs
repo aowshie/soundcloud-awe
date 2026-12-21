@@ -159,7 +159,7 @@ impl Root {
         .detach();
     }
 
-    fn open_viewer(&mut self, avatar: String, cx: &mut Context<Self>) {
+    pub(super) fn open_viewer(&mut self, avatar: String, cx: &mut Context<Self>) {
         let scale = self.scale;
         self.profile.viewer = Some((avatar.clone(), None));
         self.fades.jump("profile-viewer", 0.);
@@ -604,7 +604,7 @@ impl Root {
     }
 }
 
-fn chip(
+pub(super) fn chip(
     id: &'static str,
     icon: &'static str,
     label: &'static str,
@@ -658,11 +658,25 @@ pub fn header(
         .bg(theme::card())
         .when(avatar_url.is_some(), |el| el.cursor_pointer())
         .on_hover(root.fades.hover("profile-avatar"))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if let Some(url) = avatar_url.clone() {
-                this.open_viewer(url, cx)
-            }
-        }))
+        .on_click({
+            let avatar_url = avatar_url.clone();
+            let name = profile.name.clone();
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(url) = avatar_url.clone() {
+                    this.picture.viewer_name = name.clone();
+                    this.open_viewer(url, cx)
+                }
+            })
+        })
+        .on_mouse_down(gpui::MouseButton::Right, {
+            let name = profile.name.clone();
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if let Some(url) = avatar_url.clone() {
+                    cx.stop_propagation();
+                    this.open_image_menu(url, name.clone(), event.position, cx)
+                }
+            })
+        })
         .child(artwork(
             root.image(profile.avatar.as_ref(), ART),
             ART,
@@ -885,18 +899,28 @@ pub fn overlays(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
     if let Some(cropper) = root.profile.cropper.as_ref() {
         return Some(cropper_panel(cropper, root, cx));
     }
-    let (_, image) = root.profile.viewer.as_ref()?;
+    let (url, image) = root.profile.viewer.as_ref()?;
+    let url = url.clone();
     let amount = root.fades.value_or("profile-viewer", 1.).clamp(0., 1.);
     let side = VIEWER.min(root.viewport_h - 160.).max(160.);
     Some(
         backdrop("profile-viewer", amount, cx)
             .child(
                 div()
+                    .id("viewer-image")
                     .size(px(side))
                     .rounded(px(24.))
                     .overflow_hidden()
                     .bg(theme::card())
                     .shadow_lg()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let name = this.picture.viewer_name.clone();
+                            this.open_image_menu(url.clone(), name, event.position, cx)
+                        }),
+                    )
                     .children(image.clone().map(|image| img(image).size_full())),
             )
             .into_any_element(),

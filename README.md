@@ -18,7 +18,8 @@ Download the latest release from the [Releases](../../releases) page.
 - **Lyrics** in a full-window view: synced lines follow the song and fill word by word where real word timings exist, click a line to jump to it. Lyrics come from [LRCLIB](https://lrclib.net), Kugou and NetEase, and SoundCloud-style titles (`#`, `+`, `x`, `feat.`) are matched
 - **Equalizer**: eight bands on a live response curve, presets after Apple Music's, and a few silly ones (radio, telephone, 8-bit and more)
 - **Discord Rich Presence**: track, artist, artwork and progress, with editable lines and a live preview in settings. Optionally shows the line being sung in the member list
-- **Playlists**: covers from the first track, as on SoundCloud, a lock on private ones, and your own cover from the editor
+- **Playlists**: covers from the first track, as on SoundCloud, a lock on private ones, and an editor to reorder tracks by dragging, change the cover and check that a new link is free
+- **Covers and text**: click a cover to see it larger, right-click to copy or save it at full size. Titles, descriptions, comments and names can be selected and copied
 - **Streamer mode**: hides the window from screen sharing and recordings
 - **Light or dark theme**, macOS-style or Windows window buttons, four app icons
 - **Tray**: close to tray and start minimized

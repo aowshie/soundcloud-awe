@@ -8,7 +8,7 @@ use gpui::{
 
 use super::input::TextInput;
 use super::{Page, Root, artwork};
-use crate::api::{Conversation, Item, Message, Profile, Resolved};
+use crate::api::{self, Conversation, Item, Message, Profile};
 use crate::theme;
 
 const POPUP: f32 = 360.;
@@ -257,53 +257,39 @@ impl Root {
         for link in &wanted {
             self.chat.links.insert(link.clone(), Link::Loading);
         }
-        let session = self.session.clone();
-        let origin = session.clone();
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_executor()
-                .spawn(async move {
-                    wanted
-                        .into_iter()
-                        .map(|link| {
-                            let resolved = match session.resolve(&link) {
-                                Ok(Resolved::Track(id)) => session
-                                    .track(id)
-                                    .map(|detail| Link::Item(detail.item))
-                                    .unwrap_or(Link::Failed),
-                                Ok(Resolved::Playlist(urn)) => session
-                                    .playlist(&urn, false)
-                                    .map(|detail| Link::Item(detail.item))
-                                    .unwrap_or(Link::Failed),
-                                Ok(Resolved::User(id)) => {
-                                    session.profile(id).map(Link::User).unwrap_or(Link::Failed)
-                                }
-                                Err(_) => Link::Failed,
-                            };
-                            (link, resolved)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                if !this.same_session(&origin) {
-                    return;
-                }
-                let mut images = Vec::new();
-                for (link, resolved) in found {
-                    match &resolved {
-                        Link::Item(item) => images.extend(item.artwork.clone()),
-                        Link::User(profile) => images.extend(profile.avatar.clone()),
-                        _ => {}
+        // Each link on its own, all at once, shown as soon as it is known.
+        for link in wanted {
+            let session = self.session.clone();
+            let origin = session.clone();
+            cx.spawn(async move |this, cx| {
+                let asked = link.clone();
+                let resolved = cx
+                    .background_executor()
+                    .spawn(async move {
+                        match session.link_preview(&asked) {
+                            Ok(api::Preview::Item(item)) => Link::Item(item),
+                            Ok(api::Preview::User(profile)) => Link::User(profile),
+                            Err(_) => Link::Failed,
+                        }
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if !this.same_session(&origin) {
+                        return;
                     }
+                    let image = match &resolved {
+                        Link::Item(item) => item.artwork.clone(),
+                        Link::User(profile) => profile.avatar.clone(),
+                        _ => None,
+                    };
                     this.chat.links.insert(link, resolved);
-                }
-                this.request_images(images, cx);
-                cx.notify();
+                    this.request_images(image.into_iter().collect(), cx);
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        }
     }
 
     fn load_blocked(&mut self, cx: &mut Context<Self>) {

@@ -66,20 +66,109 @@ fn loading() -> impl IntoElement {
         )
 }
 
-fn paragraph(text: &str) -> impl IntoElement {
-    div()
+/// Copies the track's title: the icon becomes a check and "Copied" shows for a moment.
+fn title_copy(title: String, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let key = "detail-title-copy";
+    let copied = root.copied == Some(super::TITLE_COPY);
+    let note = "detail-title-copied";
+    root.fades.glide(
+        note,
+        if copied { 1. } else { 0. },
+        std::time::Duration::from_millis(160),
+        0.,
+    );
+    let shown = root.fades.value(note);
+    let hover = root.fades.value(key);
+    root.fades
+        .pressable(div().id(key), key)
+        .flex_none()
+        .mt(px(8.))
+        .h(px(24.))
+        .px(px(4.))
         .flex()
-        .flex_col()
-        .gap(px(4.))
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .text_color(theme::fg_2())
-        .children(
-            text.lines()
-                .filter(|line| !line.trim().is_empty())
-                .take(40)
-                .map(|line| div().child(line.to_owned())),
+        .items_center()
+        .gap(px(6.))
+        .rounded_full()
+        .cursor_pointer()
+        .opacity(root.fades.dim(key))
+        .on_hover(root.fades.hover(key))
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_title(title.clone(), cx)),
         )
+        .child(
+            svg()
+                .path(if copied {
+                    "icons/check.svg"
+                } else {
+                    "icons/copy.svg"
+                })
+                .flex_none()
+                .size(px(16.))
+                .text_color(if copied {
+                    theme::fg()
+                } else {
+                    theme::mix(theme::fg_3(), theme::fg(), hover)
+                }),
+        )
+        .when(shown > 0.01, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .opacity(shown)
+                    .text_size(px(13.))
+                    .line_height(px(16.))
+                    .text_color(theme::fg_2())
+                    .child(crate::i18n::tr("Copied")),
+            )
+        })
+}
+
+/// A big cover: a click shows it larger, a right click offers to copy or save it.
+fn cover(
+    id: &'static str,
+    image: gpui::AnyElement,
+    url: Option<String>,
+    name: String,
+    cx: &mut Context<Root>,
+) -> impl IntoElement {
+    let Some(url) = url else {
+        return div().flex_none().child(image);
+    };
+    let menu_url = url.clone();
+    div().flex_none().child(
+        div()
+            .id(id)
+            .cursor_pointer()
+            .on_click({
+                let name = name.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.picture.viewer_name = name.clone();
+                    this.open_viewer(url.clone(), cx)
+                })
+            })
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_image_menu(menu_url.clone(), name.clone(), event.position, cx)
+                }),
+            )
+            .child(image),
+    )
+}
+
+/// Text that can be selected, its blank lines left out.
+fn paragraph(id: &str, text: &str, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let text = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(40)
+        .collect::<Vec<_>>()
+        .join("\n");
+    super::select::text(SharedString::from(id.to_owned()), text, false, root, cx)
+        .text_size(px(14.))
+        .line_height(px(22.))
+        .text_color(theme::fg_2())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -216,33 +305,29 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child({
-                    let title = item.title.clone();
-                    let hover = root.fades.value("detail-title");
-                    root.fades
-                        .pressable(div().id("detail-title"), "detail-title")
-                        .cursor_pointer()
-                        .text_size(px(28.))
-                        .line_height(px(36.))
-                        .font_weight(FontWeight::BOLD)
-                        .line_clamp(2)
-                        .text_color(theme::mix(theme::fg(), theme::fg_2(), hover * 0.5))
-                        .on_hover(root.fades.hover("detail-title"))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.copy_title(title.clone(), cx)
-                        }))
-                        .child(item.title.clone())
-                })
-                .child(byline.when(root.title_copied, |el| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .text_color(theme::accent())
-                            .child(crate::i18n::tr("Title copied")),
-                    )
-                })),
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(6.))
+                        .child(
+                            super::select::text(
+                                "detail-title",
+                                item.title.clone(),
+                                false,
+                                root,
+                                cx,
+                            )
+                            .min_w_0()
+                            .text_size(px(28.))
+                            .line_height(px(36.))
+                            .font_weight(FontWeight::BOLD)
+                            .line_clamp(2)
+                            .text_color(theme::fg()),
+                        )
+                        .child(title_copy(item.title.clone(), root, cx)),
+                )
+                .child(byline),
         );
     let wave = div()
         .h(px(WAVE))
@@ -450,7 +535,13 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .child(wave.mb(px(TIP_ROOM * tip_room)))
                 .child(bar),
         )
-        .child(artwork(root.hero(item.artwork.as_ref()), HERO, 12.));
+        .child(cover(
+            "detail-cover",
+            root.hero_art(item.artwork.as_ref(), HERO, 12.),
+            item.artwork.clone(),
+            item.title.clone(),
+            cx,
+        ));
     let mut main = div().flex_1().min_w_0().flex().flex_col().gap(px(32.));
     if !detail.description.is_empty() {
         let expanded = view.is_some_and(|view| view.expanded);
@@ -462,7 +553,7 @@ pub fn track(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 .flex_col()
                 .gap(px(8.))
                 .child(section(crate::i18n::tr("Details")))
-                .child(paragraph(&shown))
+                .child(paragraph("detail-about", &shown, root, cx))
                 .when(long, |el| {
                     el.child(
                         div().flex().child(
@@ -1054,11 +1145,16 @@ fn comment_row(
                         }),
                 )
                 .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .text_color(theme::fg_2())
-                        .child(comment.body.clone()),
+                    super::select::text(
+                        format!("comment-body-{index}"),
+                        comment.body.clone(),
+                        false,
+                        root,
+                        cx,
+                    )
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(theme::fg_2()),
                 )
                 .when(!comment.permalink.is_empty(), |el| {
                     el.child(div().flex().pt(px(2.)).child(reply))
@@ -1154,12 +1250,11 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .flex_col()
         .gap(px(8.))
         .child(
-            div()
+            super::select::text("profile-name", profile.name.clone(), false, root, cx)
                 .text_size(px(32.))
                 .line_height(px(40.))
                 .font_weight(FontWeight::BOLD)
-                .truncate()
-                .child(profile.name.clone()),
+                .truncate(),
         )
         .when(!profile.city.is_empty(), |el| {
             el.child(div().text_color(theme::fg_2()).child(profile.city.clone()))
@@ -1284,7 +1379,7 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .flex()
             .flex_col()
             .gap(px(24.))
-            .child(paragraph(&profile.description))
+            .child(paragraph("profile-about", &profile.description, root, cx))
             .child(main);
     }
     let id = profile.id;
@@ -2106,12 +2201,17 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                         .flex_col()
                         .gap(px(4.))
                         .child(
-                            div()
-                                .text_size(px(28.))
-                                .line_height(px(36.))
-                                .font_weight(FontWeight::BOLD)
-                                .line_clamp(2)
-                                .child(item.title.clone()),
+                            super::select::text(
+                                "playlist-title",
+                                item.title.clone(),
+                                false,
+                                root,
+                                cx,
+                            )
+                            .text_size(px(28.))
+                            .line_height(px(36.))
+                            .font_weight(FontWeight::BOLD)
+                            .line_clamp(2),
                         )
                         .child(link_text(
                             "playlist-owner".into(),
@@ -2162,13 +2262,20 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                 )
                 .child(counter),
         );
-    let art = live
+    let shown_art = live
         .as_ref()
-        .and_then(|(_, track)| root.hero(track.artwork.as_ref()))
-        .or_else(|| root.hero(item.artwork.as_ref()));
+        .and_then(|(_, track)| track.artwork.clone())
+        .or_else(|| item.artwork.clone());
     let hero = hero_card(
         left,
-        artwork(art, HERO, 12.),
+        cover(
+            "playlist-cover",
+            root.hero_art(shown_art.as_ref(), HERO, 12.),
+            shown_art,
+            item.title.clone(),
+            cx,
+        )
+        .into_any_element(),
         ambient(item.artwork.as_ref(), root, HERO_RADIUS),
     );
     let own = item.user_id.is_some() && item.user_id == root.library.user_id;
@@ -2333,7 +2440,7 @@ pub fn playlist(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .child(list);
     let mut aside = div().flex_none().w(px(SIDE)).flex().flex_col().gap(px(24.));
     if !detail.description.is_empty() {
-        aside = aside.child(paragraph(&detail.description));
+        aside = aside.child(paragraph("playlist-about", &detail.description, root, cx));
     }
     if !detail.featured.is_empty() {
         aside = aside.child(

@@ -496,12 +496,17 @@ pub fn comment_row(
                 }),
         )
         .child(
-            div()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .text_color(theme::fg())
-                .line_clamp(3)
-                .child(format!("\u{201c}{}\u{201d}", comment.body)),
+            super::select::text(
+                format!("side-comment-body-{index}"),
+                format!("\u{201c}{}\u{201d}", comment.body),
+                false,
+                root,
+                cx,
+            )
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(theme::fg())
+            .line_clamp(3),
         )
         .into_any_element()
 }

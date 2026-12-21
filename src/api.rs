@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -1353,6 +1353,32 @@ impl Session {
         self.action(method, &format!("/me/playlist_reposts/{playlist}"), None)
     }
 
+    /// "Artist — title" and artwork of tracks, for those a playlist lists only by id.
+    pub fn track_names(&self, ids: &[u64]) -> HashMap<u64, (String, Option<String>)> {
+        let mut found = HashMap::new();
+        for chunk in ids.chunks(50) {
+            let ids = chunk
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let Ok(tracks) = self.get::<Vec<RawItem>>(&format!("/tracks?ids={ids}")) else {
+                continue;
+            };
+            for track in tracks.into_iter().filter_map(item) {
+                if let Some(id) = track.track_id {
+                    let name = if track.subtitle.is_empty() {
+                        track.title
+                    } else {
+                        format!("{} — {}", track.subtitle, track.title)
+                    };
+                    found.insert(id, (name, track.artwork));
+                }
+            }
+        }
+        found
+    }
+
     pub fn raw_entity(&self, playlist: bool, id: u64) -> Result<serde_json::Value, ApiError> {
         let kind = if playlist { "playlists" } else { "tracks" };
         self.get(&format!("/{kind}/{id}"))
@@ -1712,6 +1738,24 @@ impl Session {
         }
     }
 
+    /// Whether a track or playlist of `owner` may take `permalink`: no other one has it.
+    pub fn entity_permalink_free(
+        &self,
+        owner: &str,
+        playlist: bool,
+        permalink: &str,
+        own: u64,
+    ) -> Option<bool> {
+        let sets = if playlist { "sets/" } else { "" };
+        let url = format!("https://soundcloud.com/{owner}/{sets}{permalink}");
+        let kind = if playlist { "playlist" } else { "track" };
+        match self.get::<RawResolved>(&format!("/resolve?url={}", encode(&url))) {
+            Ok(raw) => Some(raw.kind.as_deref() == Some(kind) && raw.id == Some(own)),
+            Err(ApiError::Status(404)) => Some(true),
+            Err(_) => None,
+        }
+    }
+
     pub fn banner_action(&self, image_url: &str) -> Result<Action, ApiError> {
         let body = serde_json::json!({ "image_url": image_url }).to_string();
         self.action("POST", "/visuals", Some(body))
@@ -1763,15 +1807,30 @@ impl Session {
             .ok()
     }
 
-    pub fn resolve(&self, url: &str) -> Result<Resolved, ApiError> {
-        let mut url = soundcloud_link(url).ok_or(ApiError::Format)?;
-        if url.starts_with("https://on.soundcloud.com/") {
-            use ureq::ResponseExt;
-            let response = http::agent().get(&url).call().map_err(http::error)?;
-            url = soundcloud_link(&response.get_uri().to_string())
-                .filter(|target| target.starts_with("https://soundcloud.com/"))
-                .ok_or(ApiError::Format)?;
+    /// What a link in a message points at, from the one `/resolve` answer, which already holds
+    /// the whole track, playlist or profile.
+    pub fn link_preview(&self, url: &str) -> Result<Preview, ApiError> {
+        let url = expand_link(url)?;
+        let raw: serde_json::Value = self.get(&format!("/resolve?url={}", encode(&url)))?;
+        match raw["kind"].as_str() {
+            Some("track" | "playlist") => {
+                let mut raw: RawItem = serde_json::from_value(raw).map_err(|_| ApiError::Format)?;
+                if raw.needs_cover() {
+                    self.fill_covers(std::iter::once(&mut raw));
+                }
+                item(raw).map(Preview::Item).ok_or(ApiError::Format)
+            }
+            Some("user") => serde_json::from_value::<RawProfile>(raw)
+                .ok()
+                .and_then(profile)
+                .map(Preview::User)
+                .ok_or(ApiError::Format),
+            _ => Err(ApiError::Format),
         }
+    }
+
+    pub fn resolve(&self, url: &str) -> Result<Resolved, ApiError> {
+        let url = expand_link(url)?;
         let raw: RawResolved = self.get(&format!("/resolve?url={}", encode(&url)))?;
         match (raw.kind.as_deref(), raw.id) {
             (Some("track"), Some(id)) => Ok(Resolved::Track(id)),
@@ -1982,7 +2041,26 @@ pub fn image(url: &str) -> Option<(gpui::ImageFormat, Vec<u8>)> {
     })
 }
 
+/// The picture at its best size, for copying or saving: the original upload when there is one.
+pub fn full_image(url: &str) -> Option<(gpui::ImageFormat, Vec<u8>)> {
+    const LIMIT: u64 = 24 * 1024 * 1024;
+    let sized = |size: &str| -> Option<String> {
+        let dot = url.rfind('.')?;
+        let dash = url[..dot].rfind('-')?;
+        Some(format!("{}-{size}{}", &url[..dash], &url[dot..]))
+    };
+    ["original", "t500x500"]
+        .into_iter()
+        .filter_map(sized)
+        .chain(std::iter::once(url.to_owned()))
+        .find_map(|candidate| fetch_image_within(&candidate, LIMIT))
+}
+
 fn fetch_image(url: &str) -> Option<(gpui::ImageFormat, Vec<u8>)> {
+    fetch_image_within(url, http::IMAGE_LIMIT)
+}
+
+fn fetch_image_within(url: &str, limit: u64) -> Option<(gpui::ImageFormat, Vec<u8>)> {
     if !allowed_image_host(url) {
         return None;
     }
@@ -1997,7 +2075,7 @@ fn fetch_image(url: &str) -> Option<(gpui::ImageFormat, Vec<u8>)> {
     let bytes = response
         .body_mut()
         .with_config()
-        .limit(http::IMAGE_LIMIT)
+        .limit(limit)
         .read_to_vec()
         .ok()?;
     Some((format, bytes))
@@ -2041,6 +2119,10 @@ fn item(raw: RawItem) -> Option<Item> {
     }
     let id = match (&raw.urn, &raw.id) {
         (Some(urn), _) => clean(urn, 96),
+        // The library leaves the urn out; the rest of the client knows playlists by it.
+        (None, Some(serde_json::Value::Number(id))) if kind == "playlist" && id.is_u64() => {
+            format!("soundcloud:playlists:{id}")
+        }
         (None, Some(id)) => format!("{kind}:{}", clean(&id.to_string(), 64)),
         _ => return None,
     };
@@ -2261,6 +2343,47 @@ pub enum Resolved {
     Playlist(String),
 }
 
+pub enum Preview {
+    Item(Item),
+    User(Profile),
+}
+
+/// The full address behind a link, a short on.soundcloud.com one included. A short link is
+/// read from its redirect alone, without loading the page it leads to, and remembered.
+fn expand_link(url: &str) -> Result<String, ApiError> {
+    static SHORT: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let url = soundcloud_link(url).ok_or(ApiError::Format)?;
+    if !url.starts_with("https://on.soundcloud.com/") {
+        return Ok(url);
+    }
+    let known = SHORT.get_or_init(Default::default);
+    if let Some(full) = known.lock().ok().and_then(|map| map.get(&url).cloned()) {
+        return Ok(full);
+    }
+    let response = http::agent()
+        .get(&url)
+        .config()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .map_err(http::error)?;
+    let full = response
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .and_then(soundcloud_link)
+        .filter(|target| target.starts_with("https://soundcloud.com/"))
+        .ok_or(ApiError::Format)?;
+    if let Ok(mut map) = known.lock() {
+        if map.len() > 1000 {
+            map.clear();
+        }
+        map.insert(url, full.clone());
+    }
+    Ok(full)
+}
+
 #[derive(Deserialize)]
 struct RawResolved {
     kind: Option<String>,
@@ -2340,6 +2463,19 @@ mod tests {
             let found = Session::new(None).search_suggestions(text).unwrap();
             println!("COMPLETIONS {text}: {found:?}");
         }
+    }
+
+    #[test]
+    fn library_playlists_get_their_urn() {
+        let parse = |json: &str| item(serde_json::from_str::<RawItem>(json).unwrap()).unwrap();
+        let bare = parse(r#"{"kind":"playlist","id":2313926826,"title":"x","user":{"id":1}}"#);
+        assert_eq!(bare.id, "soundcloud:playlists:2313926826");
+        assert_eq!(playlist_number(&bare.id), Some(2313926826));
+        let named =
+            parse(r#"{"kind":"playlist","id":5,"urn":"soundcloud:playlists:5","title":"x"}"#);
+        assert_eq!(named.id, "soundcloud:playlists:5");
+        let system = parse(r#"{"kind":"system-playlist","id":"abc","title":"x"}"#);
+        assert!(system.id.starts_with("system-playlist:"));
     }
 
     #[test]

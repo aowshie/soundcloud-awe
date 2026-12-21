@@ -109,6 +109,8 @@ impl Root {
         self.profile = Default::default();
         self.peek = Default::default();
         self.suggest = Default::default();
+        self.selection = None;
+        self.picture = Default::default();
         self.comment.track = None;
         self.comment.reply = None;
         self.comment.reply_at = None;

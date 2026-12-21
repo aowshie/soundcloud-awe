@@ -93,6 +93,10 @@ pub fn close_hover() -> Rgba {
     rgb(0xc42b1c)
 }
 
+pub fn selection() -> Rgba {
+    pick(rgba(0x0a84ff66), rgba(0x007aff40))
+}
+
 pub fn popover() -> Rgba {
     pick(rgb(0x323236), rgb(0xffffff))
 }

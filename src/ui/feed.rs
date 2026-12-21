@@ -414,7 +414,10 @@ pub fn link_text(
         .children(anchor.map(|(_, probe)| probe))
         .child(
             root.fades
-                .pressable(div().id(key.clone()), &key)
+                .pressable(
+                    super::select::text(key.clone(), text, target.is_some(), root, cx),
+                    &key,
+                )
                 .opacity(root.fades.dim(&key))
                 .min_w_0()
                 .truncate()
@@ -423,7 +426,7 @@ pub fn link_text(
                 .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
                 .text_color(theme::mix(color, theme::fg(), hover * 0.6))
                 .when_some(target, |el, page| {
-                    let fade = root.fades.hover(key);
+                    let fade = root.fades.hover(key.clone());
                     let el = match page {
                         Page::User(user) => el.on_hover(super::peek::hover(
                             user,
@@ -433,13 +436,16 @@ pub fn link_text(
                         )),
                         _ => el.on_hover(fade),
                     };
+                    let key = key.clone();
                     el.cursor_pointer()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            this.open(page, cx)
+                            // A drag over the name selects it instead.
+                            if !this.selected_in(&key) {
+                                this.open(page, cx)
+                            }
                         }))
-                })
-                .child(text),
+                }),
         )
 }
 

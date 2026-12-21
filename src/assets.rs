@@ -36,6 +36,8 @@ icons!(
     "heart",
     "heart_fill",
     "lock",
+    "grip",
+    "download",
     "equalizer",
     "set_dock",
     "link",

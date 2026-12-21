@@ -20,10 +20,12 @@ mod navigation;
 mod notices;
 mod pages;
 mod peek;
+mod picture;
 mod player;
 mod profile;
 mod queue;
 mod scroll;
+mod select;
 mod settings;
 mod side;
 mod sign_in;
@@ -54,12 +56,14 @@ const IMAGE_WORKERS: usize = 4;
 const UPDATE_COOLDOWN: Duration = Duration::from_secs(30);
 const IMAGE_CAP: usize = 420;
 const AMBIENT_FRAME: Duration = Duration::from_millis(40);
-const HERO_CAP: usize = 12;
+const HERO_CAP: usize = 40;
 const STATUS_POLL: Duration = Duration::from_millis(100);
 const BACKGROUND_POLLS: u32 = 4;
 const PREFETCH_TTL: Duration = Duration::from_secs(600);
 const SIDE_MIN: f32 = 1080.;
 const NOTICES: usize = 50;
+/// Stands for the title in `copied`, which otherwise holds the id of what was copied.
+const TITLE_COPY: u64 = u64::MAX - 1;
 const COPIED_TIME: Duration = Duration::from_millis(1600);
 const COMMENT_MAX: usize = 1000;
 const SEARCH_MAX: usize = 200;
@@ -440,12 +444,15 @@ pub struct Root {
     profile_menu: bool,
     bell_hovered: Rc<Cell<bool>>,
     bar_room: Rc<Cell<(f32, f32, f32)>>,
-    title_copied: bool,
+    selection: Option<select::Selection>,
+    picture: picture::Picture,
     track_view: Option<TrackView>,
     playlist_view: Option<PlaylistView>,
     sets: cache::Cache<api::PlaylistDetail>,
     people_view: Option<PeopleView>,
     playlist_urns: std::cell::RefCell<HashMap<u64, String>>,
+    /// The cover of each page a list links to, so it starts loading as the page opens.
+    page_art: std::cell::RefCell<HashMap<Page, String>>,
     suggested_offset: usize,
     user_view: Option<UserView>,
     search_view: Option<SearchView>,
@@ -485,7 +492,10 @@ pub struct Comment {
     reply: Option<u64>,
 }
 
-gpui::actions!(player, [TogglePlay, ZoomIn, ZoomOut, ZoomReset]);
+gpui::actions!(
+    player,
+    [TogglePlay, ZoomIn, ZoomOut, ZoomReset, CopySelection]
+);
 
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 1.5;
@@ -496,6 +506,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
     input::bind(cx);
     cx.bind_keys([
         gpui::KeyBinding::new("space", TogglePlay, Some("Player && !TextInput")),
+        gpui::KeyBinding::new("ctrl-c", CopySelection, Some("Player && !TextInput")),
         gpui::KeyBinding::new("ctrl-=", ZoomIn, None),
         gpui::KeyBinding::new("ctrl-+", ZoomIn, None),
         gpui::KeyBinding::new("ctrl-shift-=", ZoomIn, None),
@@ -504,6 +515,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        gpui::KeyBinding::new("cmd-c", CopySelection, Some("Player && !TextInput")),
         gpui::KeyBinding::new("cmd-=", ZoomIn, None),
         gpui::KeyBinding::new("cmd-+", ZoomIn, None),
         gpui::KeyBinding::new("cmd-shift-=", ZoomIn, None),
@@ -672,12 +684,14 @@ impl Root {
             profile_menu: false,
             bell_hovered: Rc::new(Cell::new(false)),
             bar_room: Rc::new(Cell::new((0., 0., 0.))),
-            title_copied: false,
+            selection: None,
+            picture: Default::default(),
             track_view: None,
             playlist_view: None,
             sets: cache::Cache::new(32 * 1024 * 1024),
             people_view: None,
             playlist_urns: std::cell::RefCell::new(HashMap::new()),
+            page_art: Default::default(),
             suggested_offset: 0,
             user_view: None,
             search_view: None,
@@ -1134,6 +1148,7 @@ impl Root {
             self.fetch_track(id, true, cx);
             return;
         }
+        self.prefetch_hero(Page::Track(id), cx);
         self.track_view = Some(TrackView {
             id,
             detail: None,
@@ -1373,15 +1388,62 @@ impl Root {
     }
 
     fn item_page(&self, item: &Item) -> Option<Page> {
-        match item.track_id {
+        let page = match item.track_id {
             Some(id) => Some(Page::Track(id)),
             None if item.id.contains("playlist") => Some(self.playlist_page(&item.id)),
             None => None,
+        }?;
+        if let Some(url) = &item.artwork {
+            let mut known = self.page_art.borrow_mut();
+            if known.len() > 4000 {
+                known.clear();
+            }
+            known.entry(page).or_insert_with(|| url.clone());
         }
+        Some(page)
+    }
+
+    /// Starts loading the big cover of a page being opened, before the page itself is in.
+    fn prefetch_hero(&mut self, page: Page, cx: &mut Context<Self>) {
+        let url = self.page_art.borrow().get(&page).cloned();
+        if let Some(url) = url {
+            self.request_hero(url, cx);
+        }
+    }
+
+    /// A big cover: the small copy until the sharp one is in, which then fades in over it
+    /// instead of swapping at once.
+    fn hero_art(&self, url: Option<&String>, size: f32, radius: f32) -> AnyElement {
+        let sharp = url.and_then(|url| self.heroes.get(url).cloned());
+        let (Some(url), Some(sharp)) = (url, sharp) else {
+            return artwork(self.image(url, size), size, radius);
+        };
+        let key = gpui::SharedString::from(format!("hero-in-{url}"));
+        let base = self.image(Some(url), size);
+        // Nothing to fade from: show it straight away.
+        let initial = if base.is_some() { 0. } else { 1. };
+        self.fades
+            .glide(key.clone(), 1., Duration::from_millis(220), initial);
+        let shown = self.fades.value_or(&key, 1.);
+        if shown >= 0.999 || base.is_none() {
+            return artwork(Some(sharp), size, radius);
+        }
+        div()
+            .relative()
+            .flex_none()
+            .size(px(size))
+            .child(artwork(base, size, radius))
+            .child(div().absolute().inset_0().opacity(shown).child(artwork(
+                Some(sharp),
+                size,
+                radius,
+            )))
+            .into_any_element()
     }
 
     fn load_playlist(&mut self, key: u64, quiet: bool, cx: &mut Context<Self>) {
         self.fetched.insert(Page::Playlist(key), Instant::now());
+        self.prefetch_hero(Page::Playlist(key), cx);
         let keep = quiet
             && self
                 .playlist_view
@@ -1966,11 +2028,6 @@ impl Root {
             }
         })
         .detach();
-    }
-
-    fn hero(&self, url: Option<&String>) -> Option<Arc<RenderImage>> {
-        url.and_then(|url| self.heroes.get(url).cloned())
-            .or_else(|| self.image(url, HERO))
     }
 
     fn load_user(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
@@ -3198,18 +3255,7 @@ impl Root {
     }
 
     fn copy_title(&mut self, title: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(title));
-        self.title_copied = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED_TIME).await;
-            this.update(cx, |this, cx| {
-                this.title_copied = false;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.copy_link(TITLE_COPY, title, cx);
     }
 
     fn load_notifications(&mut self, cx: &mut Context<Self>) {
@@ -3379,6 +3425,7 @@ impl Root {
                 .detach();
         }
         self.sync_permalink(cx);
+        self.sync_entity_permalink(cx);
         let typed = self.width_input.read(cx).text().trim().parse::<u32>().ok();
         if let Some(width) = typed.filter(|width| {
             (crate::settings::CONTENT_MIN..=crate::settings::CONTENT_MAX).contains(width)
@@ -3654,6 +3701,9 @@ impl Root {
     }
 
     fn outside_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clear_selection() {
+            cx.notify();
+        }
         if self.field_hovered.get() || self.suggest.contains(window.mouse_position()) {
             return;
         }
@@ -3851,6 +3901,7 @@ impl Render for Root {
             .key_context("Player")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle(cx)))
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 this.zoom_to(this.zoom + ZOOM_STEP, window, cx)
             }))
@@ -3945,6 +3996,7 @@ impl Render for Root {
             .children(messages::popup(self, cx))
             .children(peek::render(self, cx))
             .children(menu::render(self, cx))
+            .children(picture::render(self, window, cx))
     }
 }
 

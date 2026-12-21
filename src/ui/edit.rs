@@ -23,6 +23,41 @@ const IMAGE: f32 = 180.;
 const UPLOAD_MAX: u64 = 16 * 1024 * 1024;
 const BREAK: char = '\u{21b5}';
 const TRACKS_MAX: usize = 500;
+const ROW: f32 = 44.;
+const ROW_GAP: f32 = 6.;
+const PITCH: f32 = ROW + ROW_GAP;
+const ART: f32 = 28.;
+/// How far the mouse moves before a press on a row becomes a drag.
+const DRAG_START: f32 = 4.;
+const SHIFT: Duration = Duration::from_millis(200);
+const CHECK_DELAY: Duration = Duration::from_millis(450);
+
+#[derive(Clone, Copy, PartialEq)]
+enum UrlCheck {
+    Same,
+    Checking,
+    Free,
+    Taken,
+    Invalid,
+    Unknown,
+}
+
+#[derive(Clone)]
+struct EditTrack {
+    id: u64,
+    /// Unknown until looked up, for tracks the playlist lists by id alone.
+    name: Option<String>,
+    art: Option<String>,
+}
+
+struct TrackDrag {
+    from: usize,
+    /// Where in the row it was taken, so the row does not jump to the mouse.
+    grab: f32,
+    start: f32,
+    y: f32,
+    active: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -445,8 +480,11 @@ pub struct Editor {
     slots: Vec<Slot>,
     original: Vec<Value>,
     present: Vec<bool>,
-    tracks: Vec<(u64, String)>,
+    tracks: Vec<EditTrack>,
     original_tracks: Vec<u64>,
+    names_ready: bool,
+    track_drag: Option<TrackDrag>,
+    list_top: Rc<Cell<f32>>,
     artwork: Option<String>,
     image: Option<(String, Arc<RenderImage>)>,
     loading: bool,
@@ -458,6 +496,11 @@ pub struct Editor {
     duration_ms: u64,
     waveform: Option<String>,
     prefix: String,
+    /// The owner's permalink, for checking a new one is free.
+    owner: String,
+    url_check: UrlCheck,
+    url_checked: String,
+    url_original: String,
     wave_bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
 }
@@ -508,7 +551,7 @@ fn valid_date(text: &str) -> bool {
                 .all(|(index, b)| index == 4 || index == 7 || b.is_ascii_digit()))
 }
 
-fn track_titles(raw: &Value) -> Vec<(u64, String)> {
+fn track_titles(raw: &Value) -> Vec<EditTrack> {
     raw["tracks"]
         .as_array()
         .map(|list| {
@@ -516,17 +559,53 @@ fn track_titles(raw: &Value) -> Vec<(u64, String)> {
                 .take(TRACKS_MAX)
                 .filter_map(|track| {
                     let id = track["id"].as_u64()?;
-                    let title = match (track["user"]["username"].as_str(), track["title"].as_str())
-                    {
-                        (Some(user), Some(title)) => format!("{user} — {title}"),
-                        (None, Some(title)) => title.to_owned(),
-                        _ => format!("#{id}"),
+                    let name = match (track["user"]["username"].as_str(), track["title"].as_str()) {
+                        (Some(user), Some(title)) => Some(format!("{user} — {title}")),
+                        (None, Some(title)) => Some(title.to_owned()),
+                        _ => None,
                     };
-                    Some((id, title.chars().take(200).collect()))
+                    Some(EditTrack {
+                        id,
+                        name: name.map(|name| name.chars().take(200).collect()),
+                        art: track["artwork_url"]
+                            .as_str()
+                            .filter(|url| url.starts_with("https://"))
+                            .map(str::to_owned),
+                    })
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Row keys that stay with a track as it moves, the same track twice included.
+fn row_keys(tracks: &[EditTrack]) -> Vec<SharedString> {
+    let mut seen: std::collections::HashMap<u64, usize> = Default::default();
+    tracks
+        .iter()
+        .map(|track| {
+            let nth = seen.entry(track.id).or_default();
+            *nth += 1;
+            SharedString::from(format!("ed-row-{}-{}", track.id, nth))
+        })
+        .collect()
+}
+
+/// Where a row taken at `from` would land with the mouse at `y`.
+fn drop_index(drag: &TrackDrag, top: f32, count: usize) -> usize {
+    let at = (drag.y - drag.grab - top) / PITCH;
+    (at.round().max(0.) as usize).min(count.saturating_sub(1))
+}
+
+/// How far row `index` moves aside while the row at `from` is held over `to`.
+fn make_room(index: usize, from: usize, to: usize) -> f32 {
+    if from < to && index > from && index <= to {
+        -PITCH
+    } else if to < from && index >= to && index < from {
+        PITCH
+    } else {
+        0.
+    }
 }
 
 impl Root {
@@ -557,6 +636,9 @@ impl Root {
             present: Vec::new(),
             tracks: Vec::new(),
             original_tracks: Vec::new(),
+            names_ready: false,
+            track_drag: None,
+            list_top: Rc::new(Cell::new(0.)),
             artwork: None,
             image: None,
             loading: true,
@@ -568,6 +650,10 @@ impl Root {
             duration_ms: 0,
             waveform: None,
             prefix: String::new(),
+            owner: String::new(),
+            url_check: UrlCheck::Same,
+            url_checked: String::new(),
+            url_original: String::new(),
             wave_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging: false,
         });
@@ -711,7 +797,13 @@ impl Root {
         let Some(editor) = self.entity_editor.as_mut().filter(|e| e.id == id) else {
             return;
         };
-        editor.original_tracks = tracks.iter().map(|(id, _)| *id).collect();
+        editor.original_tracks = tracks.iter().map(|track| track.id).collect();
+        let missing: Vec<u64> = tracks
+            .iter()
+            .filter(|track| track.name.is_none())
+            .map(|track| track.id)
+            .collect();
+        editor.names_ready = missing.is_empty();
         editor.tracks = tracks;
         editor.slots = slots;
         editor.original = original;
@@ -723,12 +815,20 @@ impl Root {
             .unwrap_or_default();
         editor.restrictions = raw["restrictions"].as_array().cloned().unwrap_or_default();
         editor.duration_ms = raw["duration"].as_u64().unwrap_or(0);
+        editor.owner = raw["user"]["permalink"]
+            .as_str()
+            .map(|name| name.chars().take(60).collect())
+            .unwrap_or_default();
+        editor.url_original = raw["permalink"].as_str().unwrap_or_default().to_lowercase();
+        editor.url_checked = editor.url_original.clone();
+        editor.url_check = UrlCheck::Same;
         editor.prefix = raw["user"]["permalink"]
             .as_str()
             .map(|name| {
                 format!(
-                    "soundcloud.com/{}/",
-                    name.chars().take(60).collect::<String>()
+                    "soundcloud.com/{}/{}",
+                    name.chars().take(60).collect::<String>(),
+                    if playlist { "sets/" } else { "" }
                 )
             })
             .unwrap_or_default();
@@ -737,6 +837,9 @@ impl Root {
             .filter(|url| url.starts_with("https://"))
             .map(str::to_owned);
         editor.loading = false;
+        if !missing.is_empty() {
+            self.look_up_track_names(id, missing, cx);
+        }
         cx.notify();
     }
 
@@ -822,16 +925,175 @@ impl Root {
         .detach();
     }
 
-    fn move_entity_track(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
+    /// Checks, a moment after typing stops, that a new permalink is not taken; called on every
+    /// render.
+    pub(super) fn sync_entity_permalink(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = self.entity_editor.as_mut() else {
             return;
         };
-        let target = index as isize + delta;
-        if target < 0 || target as usize >= editor.tracks.len() {
+        if editor.loading || editor.owner.is_empty() {
             return;
         }
-        editor.tracks.swap(index, target as usize);
+        let Some(Slot::Text(input)) = editor
+            .specs()
+            .iter()
+            .position(|spec| spec.key == "permalink")
+            .and_then(|index| editor.slots.get(index))
+        else {
+            return;
+        };
+        let text = input.read(cx).text().trim().to_lowercase();
+        if text == editor.url_checked {
+            return;
+        }
+        editor.url_checked = text.clone();
+        editor.url_check = if text == editor.url_original {
+            UrlCheck::Same
+        } else if valid_permalink(&text) {
+            UrlCheck::Checking
+        } else {
+            UrlCheck::Invalid
+        };
+        if editor.url_check != UrlCheck::Checking {
+            return;
+        }
+        let (owner, playlist, id) = (editor.owner.clone(), editor.playlist, editor.id);
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CHECK_DELAY).await;
+            let current = |this: &Root| {
+                this.entity_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.id == id && editor.url_checked == text)
+            };
+            if !this.update(cx, |this, _| current(this)).unwrap_or(false) {
+                return;
+            }
+            let probe = text.clone();
+            let free = cx
+                .background_executor()
+                .spawn(async move { session.entity_permalink_free(&owner, playlist, &probe, id) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) || !current(this) {
+                    return;
+                }
+                if let Some(editor) = this.entity_editor.as_mut() {
+                    editor.url_check = match free {
+                        Some(true) => UrlCheck::Free,
+                        Some(false) => UrlCheck::Taken,
+                        None => UrlCheck::Unknown,
+                    };
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn look_up_track_names(&mut self, playlist: u64, ids: Vec<u64>, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { session.track_names(&ids) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                let Some(editor) = this.entity_editor.as_mut().filter(|e| e.id == playlist) else {
+                    return;
+                };
+                let mut art = Vec::new();
+                for track in editor.tracks.iter_mut().filter(|t| t.name.is_none()) {
+                    if let Some((name, cover)) = found.get(&track.id) {
+                        track.name = Some(name.chars().take(200).collect());
+                        track.art = cover.clone();
+                        art.extend(cover.clone());
+                    }
+                }
+                editor.names_ready = true;
+                this.request_images(art, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn take_track(&mut self, index: usize, y: f32, cx: &mut Context<Self>) {
+        let Some(editor) = self.entity_editor.as_mut() else {
+            return;
+        };
+        let top = editor.list_top.get() + index as f32 * PITCH;
+        editor.track_drag = Some(TrackDrag {
+            from: index,
+            grab: y - top,
+            start: y,
+            y,
+            active: false,
+        });
         cx.notify();
+    }
+
+    fn drag_track(&mut self, y: f32, cx: &mut Context<Self>) {
+        let Some(drag) = self
+            .entity_editor
+            .as_mut()
+            .and_then(|editor| editor.track_drag.as_mut())
+        else {
+            return;
+        };
+        drag.y = y;
+        drag.active |= (y - drag.start).abs() > DRAG_START;
+        if drag.active {
+            cx.notify();
+        }
+    }
+
+    fn drop_track(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.entity_editor.as_mut() else {
+            return;
+        };
+        let Some(drag) = editor.track_drag.take() else {
+            return;
+        };
+        cx.notify();
+        if !drag.active {
+            return;
+        }
+        let top = editor.list_top.get();
+        let count = editor.tracks.len();
+        let to = drop_index(&drag, top, count);
+        let keys = row_keys(&editor.tracks);
+        // Each row moves on from where it is now to its new place, so nothing jumps.
+        for (index, key) in keys.iter().enumerate() {
+            let now = if index == drag.from {
+                drag.y - drag.grab - top - index as f32 * PITCH
+            } else {
+                self.fades.value(key)
+            };
+            let new_index = if index == drag.from {
+                to
+            } else if drag.from < to && index > drag.from && index <= to {
+                index - 1
+            } else if to < drag.from && index >= to && index < drag.from {
+                index + 1
+            } else {
+                index
+            };
+            let shift = now + (index as f32 - new_index as f32) * PITCH;
+            self.fades.jump(key.clone(), shift);
+            self.fades.glide(key.clone(), 0., SHIFT, shift);
+        }
+        if to != drag.from && drag.from < count {
+            let track = editor.tracks.remove(drag.from);
+            editor.tracks.insert(to, track);
+        }
     }
 
     fn remove_entity_track(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -877,7 +1139,9 @@ impl Root {
             if let Value::String(text) = &value {
                 let ok = match spec.kind {
                     Kind::Date => valid_date(text),
-                    _ if spec.key == "permalink" => valid_permalink(text),
+                    _ if spec.key == "permalink" => {
+                        valid_permalink(text) && editor.url_check != UrlCheck::Taken
+                    }
                     _ if spec.key == "title" => !text.is_empty(),
                     _ if spec.key == "purchase_url" => {
                         text.is_empty()
@@ -926,7 +1190,7 @@ impl Root {
                 }
             }
         }
-        let ids: Vec<u64> = editor.tracks.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<u64> = editor.tracks.iter().map(|track| track.id).collect();
         if editor.playlist && ids != editor.original_tracks {
             fields.insert("tracks".into(), serde_json::json!(ids));
         }
@@ -1060,6 +1324,193 @@ fn text_input(
         input.set_text(&text, cx);
         input
     })
+}
+
+/// The playlist's tracks, put in order by dragging them.
+fn track_list(editor: &Editor, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let count = editor.tracks.len();
+    let top = editor.list_top.clone();
+    let drag = editor.track_drag.as_ref().filter(|drag| drag.active);
+    let to = drag.map(|drag| drop_index(drag, top.get(), count));
+    let keys = row_keys(&editor.tracks);
+    let mut rows: Vec<AnyElement> = Vec::with_capacity(count);
+    let mut held = None;
+    for (index, track) in editor.tracks.iter().enumerate() {
+        let key = keys[index].clone();
+        if let Some(drag) = drag
+            && drag.from == index
+        {
+            // Its place stays open; the row itself floats over the list.
+            rows.push(div().flex_none().h(px(ROW)).into_any_element());
+            let y = drag.y - drag.grab - top.get();
+            held = Some(
+                track_row(index, track, editor, true, root, cx)
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(y.clamp(-ROW / 2., (count as f32 - 0.5) * PITCH)))
+                    .into_any_element(),
+            );
+            continue;
+        }
+        let room = match (drag, to) {
+            (Some(drag), Some(to)) => make_room(index, drag.from, to),
+            _ => 0.,
+        };
+        root.fades.glide(key.clone(), room, SHIFT, 0.);
+        let shift = root.fades.value(&key);
+        rows.push(
+            track_row(index, track, editor, false, root, cx)
+                .relative()
+                .top(px(shift))
+                .into_any_element(),
+        );
+    }
+    let entity = cx.entity().downgrade();
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(px(ROW_GAP))
+        .child(
+            canvas(
+                move |bounds, _, _| top.set(f32::from(bounds.origin.y)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .children(rows)
+        .children(held)
+        .when(editor.track_drag.is_some(), |el| {
+            // Follows the mouse anywhere until the button is let go.
+            el.child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let moving = entity.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                            moving
+                                .update(cx, |this, cx| {
+                                    this.drag_track(f32::from(event.position.y), cx)
+                                })
+                                .ok();
+                        });
+                        window.on_mouse_event(move |event: &gpui::MouseUpEvent, _, _, cx| {
+                            if event.button == MouseButton::Left {
+                                entity.update(cx, |this, cx| this.drop_track(cx)).ok();
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
+}
+
+fn track_row(
+    index: usize,
+    track: &EditTrack,
+    editor: &Editor,
+    held: bool,
+    root: &Root,
+    cx: &mut Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
+    let name = match &track.name {
+        Some(name) => name.clone(),
+        None if editor.names_ready => crate::i18n::tr("Unavailable track").into(),
+        None => crate::i18n::tr("Loading...").into(),
+    };
+    let known = track.name.is_some();
+    div()
+        .id(SharedString::from(format!("ed-track-{index}")))
+        .flex_none()
+        .h(px(ROW))
+        .pl(px(6.))
+        .pr(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(12.))
+        .bg(if held {
+            theme::popover()
+        } else {
+            theme::glass()
+        })
+        .when(held, |el| el.shadow_lg())
+        .cursor(if held {
+            gpui::CursorStyle::ClosedHand
+        } else {
+            gpui::CursorStyle::OpenHand
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.take_track(index, f32::from(event.position.y), cx)
+            }),
+        )
+        .child(
+            svg()
+                .path("icons/grip.svg")
+                .flex_none()
+                .size(px(14.))
+                .text_color(theme::fg_3()),
+        )
+        .child(
+            div()
+                .flex_none()
+                .size(px(ART))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .bg(theme::card())
+                .child(artwork(root.image(track.art.as_ref(), ART), ART, 6.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(if known { theme::fg() } else { theme::fg_3() })
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(theme::fg_3())
+                .child((index + 1).to_string()),
+        )
+        .child(
+            small_button(
+                format!("ed-remove-{index}").into(),
+                "icons/trash.svg",
+                0.,
+                root,
+            )
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.remove_entity_track(index, cx)),
+            ),
+        )
+}
+
+/// Says whether a new permalink is free, as the profile editor does.
+fn url_note(check: UrlCheck) -> Option<impl IntoElement> {
+    let (text, color) = match check {
+        UrlCheck::Checking => ("Checking...", theme::fg_3()),
+        UrlCheck::Free => ("This URL is available", gpui::rgb(0x34c759)),
+        UrlCheck::Taken => ("This URL is already taken", gpui::rgb(0xff453a)),
+        UrlCheck::Invalid => ("Use only letters, numbers, - and _", gpui::rgb(0xff453a)),
+        UrlCheck::Same | UrlCheck::Unknown => return None,
+    };
+    Some(
+        div()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(color)
+            .child(crate::i18n::tr(text)),
+    )
 }
 
 fn small_button(
@@ -1404,6 +1855,11 @@ fn field_row(
                         ),
                 )
                 .when(!spec.hint.is_empty(), |el| el.child(hint(spec.hint)))
+                .children(
+                    (spec.key == "permalink")
+                        .then(|| url_note(editor.url_check))
+                        .flatten(),
+                )
                 .into_any_element()
         }
         (Slot::Choice(active), Kind::Choice(options)) => div()
@@ -1560,72 +2016,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                     .child(crate::i18n::tr("No tracks")),
             );
         }
-        let last = editor.tracks.len().saturating_sub(1);
-        content = content.children(editor.tracks.iter().enumerate().map(|(index, (_, name))| {
-            div()
-                .h(px(40.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(10.))
-                .bg(theme::glass())
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(28.))
-                        .text_size(px(12.))
-                        .text_color(theme::fg_3())
-                        .child((index + 1).to_string()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .child(name.clone()),
-                )
-                .when(index > 0, |el| {
-                    el.child(
-                        small_button(
-                            format!("ed-up-{index}").into(),
-                            "icons/chevron_right.svg",
-                            -std::f32::consts::FRAC_PI_2,
-                            root,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.move_entity_track(index, -1, cx)
-                            },
-                        )),
-                    )
-                })
-                .when(index < last, |el| {
-                    el.child(
-                        small_button(
-                            format!("ed-down-{index}").into(),
-                            "icons/chevron_right.svg",
-                            std::f32::consts::FRAC_PI_2,
-                            root,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| this.move_entity_track(index, 1, cx),
-                        )),
-                    )
-                })
-                .child(
-                    small_button(
-                        format!("ed-remove-{index}").into(),
-                        "icons/trash.svg",
-                        0.,
-                        root,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| this.remove_entity_track(index, cx),
-                    )),
-                )
-        }));
+        content = content.child(track_list(editor, root, cx));
     } else {
         let mut groups: Vec<(u8, Vec<AnyElement>)> = Vec::new();
         for (index, spec) in specs.iter().enumerate() {
@@ -1662,53 +2053,61 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 .map(|(_, image)| image.clone())
                 .or_else(|| root.image(editor.artwork.as_ref(), IMAGE));
             let hover = root.fades.value("ed-image");
-            content = content.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(20.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .size(px(IMAGE))
-                                    .rounded(px(12.))
-                                    .overflow_hidden()
-                                    .bg(theme::card())
-                                    .child(artwork(shown, IMAGE, 12.)),
-                            )
-                            .child(
-                                root.fades
-                                    .pressable(div().id("ed-image"), "ed-image")
-                                    .h(px(32.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(6.))
-                                    .rounded_full()
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(glass(16., hover))
-                                    .on_hover(root.fades.hover("ed-image"))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        this.pick_entity_image(cx)
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/image.svg")
-                                            .size(px(14.))
-                                            .text_color(theme::fg_2()),
-                                    )
-                                    .child(crate::i18n::tr("Replace image")),
-                            ),
-                    )
-                    .child(fields),
-            );
+            content =
+                content.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(20.))
+                        .child(
+                            // Like the avatar on a profile: hovering shows "Edit", a click picks a
+                            // new picture.
+                            div()
+                                .id("ed-image")
+                                .relative()
+                                .flex_none()
+                                .size(px(IMAGE))
+                                .rounded(px(12.))
+                                .overflow_hidden()
+                                .bg(theme::card())
+                                .cursor_pointer()
+                                .on_hover(root.fades.hover("ed-image"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.pick_entity_image(cx)
+                                }))
+                                .child(artwork(shown, IMAGE, 12.))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(gpui::Rgba {
+                                            r: 0.,
+                                            g: 0.,
+                                            b: 0.,
+                                            a: 0.42 * hover,
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(hover)
+                                        .child(
+                                            super::profile::chip(
+                                                "ed-image-edit",
+                                                "icons/edit.svg",
+                                                "Edit",
+                                                root,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.pick_entity_image(cx)
+                                                }),
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .child(fields),
+                );
         } else {
             content = content.child(fields);
         }
@@ -1836,4 +2235,55 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             .child(panel)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    fn held(from: usize, y: f32) -> TrackDrag {
+        TrackDrag {
+            from,
+            grab: 10.,
+            start: 0.,
+            y,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn a_held_row_lands_where_it_is_dropped() {
+        let top = 100.;
+        // Row 0 carried down two and a bit rows lands at 2.
+        assert_eq!(drop_index(&held(0, top + 10. + 2.2 * PITCH), top, 5), 2);
+        // Past either end it stays in the list.
+        assert_eq!(drop_index(&held(3, -500.), top, 5), 0);
+        assert_eq!(drop_index(&held(0, 5000.), top, 5), 4);
+        assert_eq!(drop_index(&held(0, 5000.), top, 0), 0);
+    }
+
+    #[test]
+    fn rows_between_make_room() {
+        // Down from 1 to 3: rows 2 and 3 move up.
+        assert_eq!(make_room(2, 1, 3), -PITCH);
+        assert_eq!(make_room(3, 1, 3), -PITCH);
+        assert_eq!(make_room(4, 1, 3), 0.);
+        assert_eq!(make_room(0, 1, 3), 0.);
+        // Up from 3 to 1: rows 1 and 2 move down.
+        assert_eq!(make_room(1, 3, 1), PITCH);
+        assert_eq!(make_room(2, 3, 1), PITCH);
+        assert_eq!(make_room(0, 3, 1), 0.);
+    }
+
+    #[test]
+    fn the_same_track_twice_keeps_two_keys() {
+        let track = |id| EditTrack {
+            id,
+            name: None,
+            art: None,
+        };
+        let keys = row_keys(&[track(7), track(8), track(7)]);
+        assert_ne!(keys[0], keys[2]);
+        assert_eq!(keys.len(), 3);
+    }
 }

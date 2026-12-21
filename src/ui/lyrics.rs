@@ -292,7 +292,7 @@ pub fn render(root: &Root, amount: f32, cx: &mut Context<Root>) -> Option<AnyEle
                         spread_radius: px(0.),
                         inset: false,
                     }])
-                    .child(super::artwork(root.hero(item.artwork.as_ref()), 300., 16.)),
+                    .child(root.hero_art(item.artwork.as_ref(), 300., 16.)),
             )
             .child(
                 div()
