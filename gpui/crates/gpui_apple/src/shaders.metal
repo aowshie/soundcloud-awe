@@ -1352,3 +1352,109 @@ bool has_border(Edges_ScaledPixels border_widths) {
 bool is_shaped(Quad quad) {
   return has_rounded_corners(quad.corner_radii) || has_border(quad.border_widths);
 }
+
+/*
+**
+**              Backdrops
+**
+*/
+
+// Matches `BackdropParams` in metal_renderer.rs.
+struct BackdropParams {
+  float4 rect;
+  float4 clip;
+  float4 radii;
+  float4 region;
+  float4 source;
+  float4 misc;
+};
+
+struct BackdropVarying {
+  float4 position [[position]];
+  float2 uv;
+};
+
+// Samples within the part of the texture in use.
+float4 backdrop_sample(texture2d<float> input, float2 uv, float4 source) {
+  constexpr sampler linear_sampler(mag_filter::linear, min_filter::linear,
+                                   address::clamp_to_edge);
+  return input.sample(linear_sampler,
+                      clamp(uv, 0.5 * source.zw, source.xy - 0.5 * source.zw),
+                      level(0.0));
+}
+
+vertex BackdropVarying backdrop_pass_vertex(uint vertex_id [[vertex_id]]) {
+  float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+  BackdropVarying output;
+  output.position = float4(unit_vertex.x * 2.0 - 1.0, 1.0 - unit_vertex.y * 2.0, 0.0, 1.0);
+  output.uv = unit_vertex;
+  return output;
+}
+
+// Reads the window itself, around the backdrop, at a quarter of its size.
+fragment float4 backdrop_down_fragment(BackdropVarying input [[stage_in]],
+                                       constant BackdropParams &params [[buffer(2)]],
+                                       texture2d<float> window [[texture(0)]]) {
+  float2 texel = params.source.zw;
+  float2 uv = (params.region.xy + input.uv * params.region.zw) * texel;
+  float4 color = backdrop_sample(window, uv + float2(-texel.x, -texel.y), params.source);
+  color += backdrop_sample(window, uv + float2(texel.x, -texel.y), params.source);
+  color += backdrop_sample(window, uv + float2(-texel.x, texel.y), params.source);
+  color += backdrop_sample(window, uv + float2(texel.x, texel.y), params.source);
+  return color * 0.25;
+}
+
+fragment float4 backdrop_blur_fragment(BackdropVarying input [[stage_in]],
+                                       constant BackdropParams &params [[buffer(2)]],
+                                       texture2d<float> source [[texture(0)]]) {
+  float2 uv = input.uv * params.source.xy;
+  float2 step = params.misc.xy * params.source.zw;
+  float sigma = max(params.misc.z, 0.5);
+  float4 sum = float4(0.0);
+  float weights = 0.0;
+  for (int i = -12; i <= 12; i++) {
+    float weight = exp(-float(i * i) / (2.0 * sigma * sigma));
+    sum += backdrop_sample(source, uv + step * float(i), params.source) * weight;
+    weights += weight;
+  }
+  return sum / weights;
+}
+
+vertex BackdropVarying backdrop_composite_vertex(
+    uint vertex_id [[vertex_id]],
+    constant Size_DevicePixels *viewport_size
+    [[buffer(GlobalInputIndex_ViewportSize)]],
+    constant BackdropParams &params [[buffer(2)]]) {
+  float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+  BackdropVarying output;
+  output.position = to_device_position_impl(
+      params.rect.xy + unit_vertex * params.rect.zw, viewport_size);
+  output.uv = unit_vertex;
+  return output;
+}
+
+fragment float4 backdrop_composite_fragment(BackdropVarying input [[stage_in]],
+                                            constant BackdropParams &params [[buffer(2)]],
+                                            texture2d<float> blurred [[texture(0)]]) {
+  float2 position = input.position.xy;
+  if (any(position < params.clip.xy) || any(position > params.clip.xy + params.clip.zw)) {
+    discard_fragment();
+  }
+  float2 uv = (position - params.region.xy) / params.region.zw * params.source.xy;
+  float4 color = backdrop_sample(blurred, uv, params.source);
+  float luminance = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+  color.rgb = saturate(mix(float3(luminance), color.rgb, params.misc.w));
+
+  Bounds_ScaledPixels bounds;
+  bounds.origin.x = params.rect.x;
+  bounds.origin.y = params.rect.y;
+  bounds.size.width = params.rect.z;
+  bounds.size.height = params.rect.w;
+  Corners_ScaledPixels corners;
+  corners.top_left = params.radii.x;
+  corners.top_right = params.radii.y;
+  corners.bottom_right = params.radii.z;
+  corners.bottom_left = params.radii.w;
+  float alpha = saturate(0.5 - quad_sdf(position, bounds, corners));
+  return float4(color.rgb, alpha);
+}

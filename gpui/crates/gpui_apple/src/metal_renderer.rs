@@ -2,8 +2,8 @@ use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
-    AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
-    ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
+    AtlasTextureId, Backdrop, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath,
+    PrimitiveBatch, ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 use image::RgbaImage;
@@ -25,7 +25,7 @@ use objc2_metal::{
     MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction, MTLCreateSystemDefaultDevice,
     MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLDrawable, MTLGPUFamily,
     MTLLibrary, MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource,
     MTLResourceOptions, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
     MTLTextureUsage, MTLViewport,
 };
@@ -140,6 +140,7 @@ pub struct MetalRenderer {
     depth_write_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    backdrops: BackdropPipeline,
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
@@ -200,7 +201,7 @@ impl MetalRenderer {
         // Allow texture reading for visual tests and UI automation screenshots
         // (captures without ScreenCaptureKit). Only debug builds pay the
         // presentation cost, even when `test-support` is compiled in.
-        #[cfg(all(feature = "test-support", debug_assertions))]
+        // Backdrops also read back what the window has drawn so far, in every build.
         layer.setFramebufferOnly(false);
         layer.setNeedsDisplayOnBoundsChange(true);
         // UIKit sizes a view's backing layer itself; only AppKit-hosted
@@ -363,6 +364,8 @@ impl MetalRenderer {
             false,
         )?;
 
+        let backdrops = BackdropPipeline::new(&device, &library)?;
+
         let depth_write_state = build_depth_stencil_state(&device, true)?;
         let depth_test_state = build_depth_stencil_state(&device, false)?;
 
@@ -407,6 +410,7 @@ impl MetalRenderer {
             depth_write_state,
             depth_test_state,
             depth_texture: None,
+            backdrops,
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
@@ -716,35 +720,29 @@ impl MetalRenderer {
             .commandBuffer()
             .context("creating command buffer")?;
         let alpha = if self.opaque { 1. } else { 0. };
-        let depth_texture = self.depth_texture_matching(texture)?;
+        // A backdrop reads what is drawn beneath it, which takes ending the render pass and
+        // resuming it afterwards, so the depth buffer has to outlive the pass.
+        let has_backdrops = !scene.backdrops.is_empty();
+        if !has_backdrops {
+            self.backdrops.release();
+        }
+        let depth_texture = self.depth_texture_matching(texture, has_backdrops)?;
 
-        let command_encoder = new_command_encoder_for_texture(
+        let mut command_encoder = new_command_encoder_for_texture(
             &command_buffer,
             texture,
             &depth_texture,
             viewport_size,
-            MTLClearColor {
+            Some(MTLClearColor {
                 red: 0.,
                 green: 0.,
                 blue: 0.,
                 alpha,
-            },
+            }),
+            has_backdrops,
         )?;
         let depth_scale = quad_depth_scale(scene.quads.len());
-        // SAFETY: Metal copies both values, which match every vertex shader's
-        // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
-        unsafe {
-            command_encoder.setVertexBytes_length_atIndex(
-                ptr::NonNull::from(&viewport_size).cast(),
-                mem::size_of_val(&viewport_size),
-                GlobalInputIndex::ViewportSize as usize,
-            );
-            command_encoder.setVertexBytes_length_atIndex(
-                ptr::NonNull::from(&depth_scale).cast(),
-                mem::size_of_val(&depth_scale),
-                GlobalInputIndex::DepthScale as usize,
-            );
-        }
+        set_global_inputs(&command_encoder, viewport_size, depth_scale);
 
         self.draw_opaque_quads(scene.quads.len(), instance_bindings, &command_encoder);
         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
@@ -821,7 +819,40 @@ impl MetalRenderer {
                 PrimitiveBatch::NativeViews(range) => {
                     self.draw_native_views(range, instance_bindings, &command_encoder)
                 }
-                PrimitiveBatch::Backdrops(_) => {}
+                PrimitiveBatch::Backdrops(range) => {
+                    let depth = quad_depth(quad_cursor, depth_scale) as f64;
+                    for backdrop in &scene.backdrops[range] {
+                        command_encoder.endEncoding();
+                        let blurred = self.backdrops.blur(
+                            &self.device,
+                            &command_buffer,
+                            texture,
+                            viewport_size,
+                            backdrop,
+                        )?;
+                        command_encoder = new_command_encoder_for_texture(
+                            &command_buffer,
+                            texture,
+                            &depth_texture,
+                            viewport_size,
+                            None,
+                            true,
+                        )?;
+                        set_global_inputs(&command_encoder, viewport_size, depth_scale);
+                        command_encoder.setDepthStencilState(Some(&self.depth_test_state));
+                        command_encoder.setViewport(MTLViewport {
+                            originX: 0.0,
+                            originY: 0.0,
+                            width: i32::from(viewport_size.width) as f64,
+                            height: i32::from(viewport_size.height) as f64,
+                            znear: depth,
+                            zfar: depth,
+                        });
+                        if let Some(params) = blurred {
+                            self.backdrops.composite(&command_encoder, &params);
+                        }
+                    }
+                }
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
             }
         }
@@ -834,10 +865,12 @@ impl MetalRenderer {
     fn depth_texture_matching(
         &mut self,
         target: &ProtocolObject<dyn MTLTexture>,
+        outlives_pass: bool,
     ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
         if let Some(depth_texture) = &self.depth_texture
             && depth_texture.width() == target.width()
             && depth_texture.height() == target.height()
+            && !(outlives_pass && depth_texture.storageMode() == MTLStorageMode::Memoryless)
         {
             return Ok(depth_texture.clone());
         }
@@ -849,9 +882,9 @@ impl MetalRenderer {
         }
         descriptor.setPixelFormat(MTLPixelFormat::Depth32Float);
         descriptor.setUsage(MTLTextureUsage::RenderTarget);
-        // The depth buffer never leaves its render pass, so Apple GPUs can keep
-        // it in tile memory without allocating any backing store.
-        descriptor.setStorageMode(if self.is_apple_gpu {
+        // A depth buffer that never leaves its render pass can stay in tile memory on Apple GPUs,
+        // without any backing store.
+        descriptor.setStorageMode(if self.is_apple_gpu && !outlives_pass {
             MTLStorageMode::Memoryless
         } else {
             MTLStorageMode::Private
@@ -1286,12 +1319,288 @@ impl MetalRenderer {
     }
 }
 
+/// Binds the two values every vertex shader reads. Each new encoder starts without them.
+fn set_global_inputs(
+    command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    viewport_size: Size<DevicePixels>,
+    depth_scale: f32,
+) {
+    // SAFETY: Metal copies both values, which match every vertex shader's
+    // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
+    unsafe {
+        command_encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&viewport_size).cast(),
+            mem::size_of_val(&viewport_size),
+            GlobalInputIndex::ViewportSize as usize,
+        );
+        command_encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&depth_scale).cast(),
+            mem::size_of_val(&depth_scale),
+            GlobalInputIndex::DepthScale as usize,
+        );
+    }
+}
+
+/// Blurring happens at a quarter of the size, which is smoother and far cheaper.
+const BACKDROP_DOWNSAMPLE: u32 = 4;
+/// Samples on each side of a pixel. Must match `backdrop_blur_fragment`.
+const BACKDROP_TAPS: f32 = 12.0;
+/// The slots of `BackdropParams` and the texture in the backdrop shaders.
+const BACKDROP_PARAMS_INDEX: usize = 2;
+const BACKDROP_TEXTURE_INDEX: usize = 0;
+
+/// Matches `BackdropParams` in shaders.metal.
+#[derive(Clone, Copy, Default)]
+#[repr(C, align(16))]
+struct BackdropParams {
+    rect: [f32; 4],
+    clip: [f32; 4],
+    radii: [f32; 4],
+    /// The area of the window that was read, in pixels.
+    region: [f32; 4],
+    /// The part of the input texture in use, then the size of its texel.
+    source: [f32; 4],
+    /// The blur step in texels, its sigma in steps, and the saturation.
+    misc: [f32; 4],
+}
+
+type PipelineState = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
+
+/// Blurs what is beneath a backdrop, as the Direct3D renderer does.
+struct BackdropPipeline {
+    down: PipelineState,
+    blur: PipelineState,
+    composite: PipelineState,
+    first: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    second: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+}
+
+impl BackdropPipeline {
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        library: &ProtocolObject<dyn MTLLibrary>,
+    ) -> Result<Self> {
+        // The blur passes have no depth buffer.
+        let pass = |label, fragment| {
+            build_pipeline_state_with_depth(
+                device,
+                library,
+                label,
+                "backdrop_pass_vertex",
+                fragment,
+                MTLPixelFormat::BGRA8Unorm,
+                false,
+                MTLPixelFormat::Invalid,
+            )
+        };
+        Ok(Self {
+            down: pass("backdrop_down", "backdrop_down_fragment")?,
+            blur: pass("backdrop_blur", "backdrop_blur_fragment")?,
+            composite: build_pipeline_state(
+                device,
+                library,
+                "backdrop_composite",
+                "backdrop_composite_vertex",
+                "backdrop_composite_fragment",
+                MTLPixelFormat::BGRA8Unorm,
+                true,
+            )?,
+            first: None,
+            second: None,
+        })
+    }
+
+    fn release(&mut self) {
+        self.first = None;
+        self.second = None;
+    }
+
+    /// A texture at least this big, kept between frames. It only ever grows.
+    fn ensure(
+        slot: &mut Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+        device: &ProtocolObject<dyn MTLDevice>,
+        width: u32,
+        height: u32,
+    ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>> {
+        let (width, height) = (width as usize, height as usize);
+        let (old_width, old_height) = slot
+            .as_ref()
+            .map_or((0, 0), |texture| (texture.width(), texture.height()));
+        if let Some(texture) = slot
+            && old_width >= width
+            && old_height >= height
+        {
+            return Ok(texture.clone());
+        }
+        let descriptor = MTLTextureDescriptor::new();
+        // SAFETY: The size is positive and no larger than the render target's, rounded up.
+        unsafe {
+            descriptor.setWidth(width.max(old_width).next_multiple_of(64));
+            descriptor.setHeight(height.max(old_height).next_multiple_of(64));
+        }
+        descriptor.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        descriptor.setStorageMode(MTLStorageMode::Private);
+        let texture = device
+            .newTextureWithDescriptor(&descriptor)
+            .context("allocating backdrop texture")?;
+        *slot = Some(texture.clone());
+        Ok(texture)
+    }
+
+    /// Leaves the blurred surroundings of the backdrop in `first`. Returns what `composite`
+    /// needs, or `None` when the backdrop is outside the window. No encoder may be open.
+    fn blur(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        target: &ProtocolObject<dyn MTLTexture>,
+        viewport_size: Size<DevicePixels>,
+        backdrop: &Backdrop,
+    ) -> Result<Option<BackdropParams>> {
+        let sigma = (backdrop.blur_radius.0 / 2.0).max(1.0);
+        let margin = (sigma * 3.0).ceil();
+        let bounds = backdrop.bounds;
+        let left = (bounds.origin.x.0 - margin).floor().max(0.0);
+        let top = (bounds.origin.y.0 - margin).floor().max(0.0);
+        let right = (bounds.origin.x.0 + bounds.size.width.0 + margin)
+            .ceil()
+            .min(i32::from(viewport_size.width) as f32);
+        let bottom = (bounds.origin.y.0 + bounds.size.height.0 + margin)
+            .ceil()
+            .min(i32::from(viewport_size.height) as f32);
+        if right <= left || bottom <= top {
+            return Ok(None);
+        }
+        let region = [left, top, right - left, bottom - top];
+        let small_width = (region[2] as u32).div_ceil(BACKDROP_DOWNSAMPLE);
+        let small_height = (region[3] as u32).div_ceil(BACKDROP_DOWNSAMPLE);
+        let first = Self::ensure(&mut self.first, device, small_width, small_height)?;
+        let second = Self::ensure(&mut self.second, device, small_width, small_height)?;
+
+        let source = |texture: &ProtocolObject<dyn MTLTexture>, width: f32, height: f32| {
+            let (full_width, full_height) = (texture.width() as f32, texture.height() as f32);
+            [
+                width / full_width,
+                height / full_height,
+                1.0 / full_width,
+                1.0 / full_height,
+            ]
+        };
+        let target_source = source(target, target.width() as f32, target.height() as f32);
+        let first_source = source(&first, small_width as f32, small_height as f32);
+        let second_source = source(&second, small_width as f32, small_height as f32);
+
+        let sigma_texels = sigma / BACKDROP_DOWNSAMPLE as f32;
+        let step = (sigma_texels * 3.0 / BACKDROP_TAPS).max(1.0);
+        let sigma_taps = sigma_texels / step;
+        let passes = [
+            (&self.down, target, &*first, target_source, [0.0, 0.0]),
+            (&self.blur, &*first, &*second, first_source, [step, 0.0]),
+            (&self.blur, &*second, &*first, second_source, [0.0, step]),
+        ];
+        for (pipeline, input, output, source, direction) in passes {
+            let params = BackdropParams {
+                region,
+                source,
+                misc: [direction[0], direction[1], sigma_taps, 1.0],
+                ..Default::default()
+            };
+            let descriptor = MTLRenderPassDescriptor::new();
+            // SAFETY: Index zero is within the render pass's color attachment array.
+            let color = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
+            color.setTexture(Some(output));
+            // Everything that is read later gets drawn now.
+            color.setLoadAction(MTLLoadAction::DontCare);
+            color.setStoreAction(MTLStoreAction::Store);
+            let encoder = command_buffer
+                .renderCommandEncoderWithDescriptor(&descriptor)
+                .context("creating backdrop command encoder")?;
+            encoder.setViewport(MTLViewport {
+                originX: 0.0,
+                originY: 0.0,
+                width: small_width as f64,
+                height: small_height as f64,
+                znear: 0.0,
+                zfar: 1.0,
+            });
+            encoder.setRenderPipelineState(pipeline);
+            Self::draw(&encoder, &params, input);
+            encoder.endEncoding();
+        }
+
+        let mask = backdrop.content_mask.bounds;
+        let radii = backdrop.corner_radii;
+        Ok(Some(BackdropParams {
+            rect: [
+                bounds.origin.x.0,
+                bounds.origin.y.0,
+                bounds.size.width.0,
+                bounds.size.height.0,
+            ],
+            clip: [
+                mask.origin.x.0,
+                mask.origin.y.0,
+                mask.size.width.0,
+                mask.size.height.0,
+            ],
+            radii: [
+                radii.top_left.0,
+                radii.top_right.0,
+                radii.bottom_right.0,
+                radii.bottom_left.0,
+            ],
+            region,
+            source: first_source,
+            misc: [0.0, 0.0, 0.0, backdrop.saturation],
+        }))
+    }
+
+    /// Draws the blurred result over the window, inside the rounded bounds.
+    fn composite(
+        &self,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        params: &BackdropParams,
+    ) {
+        let Some(blurred) = &self.first else {
+            return;
+        };
+        encoder.setRenderPipelineState(&self.composite);
+        Self::draw(encoder, params, blurred);
+    }
+
+    fn draw(
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        params: &BackdropParams,
+        input: &ProtocolObject<dyn MTLTexture>,
+    ) {
+        // SAFETY: Metal copies the parameters, which match the shaders' struct and slots, and
+        // retains the texture.
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(
+                ptr::NonNull::from(params).cast(),
+                mem::size_of_val(params),
+                BACKDROP_PARAMS_INDEX,
+            );
+            encoder.setFragmentBytes_length_atIndex(
+                ptr::NonNull::from(params).cast(),
+                mem::size_of_val(params),
+                BACKDROP_PARAMS_INDEX,
+            );
+            encoder.setFragmentTexture_atIndex(Some(input), BACKDROP_TEXTURE_INDEX);
+            encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
+        }
+    }
+}
+
+/// Starts a render pass, clearing the target, or keeping what is there without a clear color.
 fn new_command_encoder_for_texture(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
     texture: &ProtocolObject<dyn MTLTexture>,
     depth_texture: &ProtocolObject<dyn MTLTexture>,
     viewport_size: Size<DevicePixels>,
-    clear_color: MTLClearColor,
+    clear_color: Option<MTLClearColor>,
+    keep_depth: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
     let render_pass_descriptor = MTLRenderPassDescriptor::new();
     // SAFETY: Index zero is within the render pass's color attachment array.
@@ -1302,15 +1611,26 @@ fn new_command_encoder_for_texture(
     };
     color_attachment.setTexture(Some(texture));
     color_attachment.setStoreAction(MTLStoreAction::Store);
-    color_attachment.setLoadAction(MTLLoadAction::Clear);
-    color_attachment.setClearColor(clear_color);
+    let load_action = if clear_color.is_some() {
+        MTLLoadAction::Clear
+    } else {
+        MTLLoadAction::Load
+    };
+    color_attachment.setLoadAction(load_action);
+    if let Some(clear_color) = clear_color {
+        color_attachment.setClearColor(clear_color);
+    }
 
     let depth_attachment = render_pass_descriptor.depthAttachment();
     depth_attachment.setTexture(Some(depth_texture));
-    depth_attachment.setLoadAction(MTLLoadAction::Clear);
+    depth_attachment.setLoadAction(load_action);
     depth_attachment.setClearDepth(0.0);
-    // The depth buffer is only needed within this pass.
-    depth_attachment.setStoreAction(MTLStoreAction::DontCare);
+    // Unless the pass is resumed later, the depth buffer is only needed within it.
+    depth_attachment.setStoreAction(if keep_depth {
+        MTLStoreAction::Store
+    } else {
+        MTLStoreAction::DontCare
+    });
 
     let command_encoder = command_buffer
         .renderCommandEncoderWithDescriptor(&render_pass_descriptor)
@@ -1367,6 +1687,29 @@ fn build_pipeline_state(
     pixel_format: MTLPixelFormat,
     blending: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
+    build_pipeline_state_with_depth(
+        device,
+        library,
+        label,
+        vertex_fn_name,
+        fragment_fn_name,
+        pixel_format,
+        blending,
+        MTLPixelFormat::Depth32Float,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+fn build_pipeline_state_with_depth(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    label: &str,
+    vertex_fn_name: &str,
+    fragment_fn_name: &str,
+    pixel_format: MTLPixelFormat,
+    blending: bool,
+    depth_format: MTLPixelFormat,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
     let vertex_fn = library
         .newFunctionWithName(&NSString::from_str(vertex_fn_name))
         .with_context(|| format!("locating vertex function {vertex_fn_name}"))?;
@@ -1388,7 +1731,7 @@ fn build_pipeline_state(
     color_attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
     color_attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     color_attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-    descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+    descriptor.setDepthAttachmentPixelFormat(depth_format);
 
     device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
@@ -1789,6 +2132,71 @@ mod tests {
             renderer.update_drawable_size(size(DevicePixels(width), DevicePixels(height)));
             assert!(renderer.render_to_image(&Scene::default()).is_err());
         }
+        Ok(())
+    }
+
+    /// A hard black and white edge beneath two backdrops: inside them it must turn into a smooth
+    /// ramp, outside it must stay as it was, and a quad on top must stay sharp.
+    #[test]
+    fn backdrops_blur_what_is_beneath_them() -> Result<()> {
+        let rect = |x: f32, y: f32, width: f32, height: f32| Bounds {
+            origin: Point {
+                x: ScaledPixels(x),
+                y: ScaledPixels(y),
+            },
+            size: size(ScaledPixels(width), ScaledPixels(height)),
+        };
+        let window = rect(0., 0., 256., 256.);
+        let mask = ContentMask { bounds: window };
+        let mut scene = Scene::default();
+        let quad = |bounds, color: gpui::Hsla| gpui::Quad {
+            bounds,
+            content_mask: mask,
+            background: color.into(),
+            ..Default::default()
+        };
+        scene.insert_primitive(quad(window, gpui::black()));
+        scene.insert_primitive(quad(rect(128., 0., 128., 256.), gpui::white()));
+        for y in [32., 160.] {
+            scene.insert_primitive(Backdrop {
+                order: 0,
+                bounds: rect(32., y, 192., 64.),
+                content_mask: mask,
+                corner_radii: gpui::Corners::all(ScaledPixels(16.)),
+                blur_radius: ScaledPixels(48.),
+                saturation: 1.,
+            });
+        }
+        scene.insert_primitive(quad(rect(60., 50., 20., 20.), gpui::red()));
+        scene.finish();
+
+        let mut renderer = MetalRenderer::new_headless(Default::default())?;
+        let image =
+            renderer.render_scene_to_image(&scene, size(DevicePixels(256), DevicePixels(256)))?;
+        // Green, which the red quad has none of, so that its glow does not count.
+        let level = |x, y| image.get_pixel(x, y).0[1];
+        for y in [40, 86, 190] {
+            let row: Vec<u8> = (90..166).map(|x| level(x, y)).collect();
+            assert!(row.is_sorted(), "row {y} is not a ramp: {row:?}");
+            assert!(level(100, y) > 8 && level(100, y) < 90, "row {y}: {row:?}");
+            assert!(level(128, y).abs_diff(128) < 16, "row {y}: {row:?}");
+            assert!(
+                level(156, y) > 165 && level(156, y) < 248,
+                "row {y}: {row:?}"
+            );
+        }
+        // Between and around the backdrops, and in their cut corners.
+        for (x, y) in [(120, 128), (120, 10), (33, 33), (33, 161)] {
+            assert_eq!(level(x, y), 0, "{x},{y}");
+        }
+        for (x, y) in [(136, 128), (136, 10), (222, 33)] {
+            assert_eq!(level(x, y), 255, "{x},{y}");
+        }
+        let image::Rgba(on_top) = *image.get_pixel(70, 60);
+        assert!(
+            on_top[0] > 250 && on_top[1] < 5 && on_top[2] < 5,
+            "{on_top:?}"
+        );
         Ok(())
     }
 

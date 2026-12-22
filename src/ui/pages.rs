@@ -82,7 +82,8 @@ fn title_copy(title: String, root: &Root, cx: &mut Context<Root>) -> impl IntoEl
     root.fades
         .pressable(div().id(key), key)
         .flex_none()
-        .mt(px(8.))
+        // Segoe's small letters sit below the middle of the line, San Francisco's do not.
+        .mt(px(if cfg!(target_os = "macos") { 6. } else { 8. }))
         .h(px(24.))
         .px(px(4.))
         .flex()
