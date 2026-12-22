@@ -5371,7 +5371,7 @@ dependencies = [
 
 [[package]]
 name = "soundcloud"
-version = "2.6.1"
+version = "2.7.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

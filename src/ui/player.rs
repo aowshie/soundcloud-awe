@@ -229,6 +229,8 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         );
 
     let liked = root.liked();
+    // The link is in the track's menu too, so a small window gives its place to the timeline.
+    let roomy = root.viewport >= super::SIDE_MIN;
     let track = div()
         .flex_none()
         .flex()
@@ -260,20 +262,23 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             root,
             cx,
         ))
-        .children(item.track_id.zip(item.permalink.clone()).map(|(id, link)| {
-            link_button(
-                "player-copy",
-                CONTROL,
-                HEART,
-                root.copied_stamp(id),
-                &root.fades,
-            )
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.copy_link(id, link.clone(), cx)
+        .children(
+            item.track_id
+                .zip(item.permalink.clone())
+                .filter(|_| roomy)
+                .map(|(id, link)| {
+                    link_button(
+                        "player-copy",
+                        CONTROL,
+                        HEART,
+                        root.copied_stamp(id),
+                        &root.fades,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.copy_link(id, link.clone(), cx),
+                    ))
                 }),
-            )
-        }))
+        )
         .child({
             let store = root.eq_view.button.clone();
             let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
@@ -300,6 +305,22 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_lyrics(cx))),
         )
+        .child({
+            let store = root.queue_view.button.clone();
+            let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0();
+            control(
+                "queue",
+                "icons/queue.svg",
+                HEART,
+                root.queue_view.open.then(theme::accent),
+                &root.fades,
+            )
+            .relative()
+            .child(probe)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_up_next(cx)))
+        })
         .child(
             control(
                 "like",

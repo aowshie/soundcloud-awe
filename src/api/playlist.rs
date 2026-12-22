@@ -68,26 +68,42 @@ impl Session {
         ids(&value)
     }
 
+    /// Creates a private playlist holding `source`.
+    pub fn create_playlist_action(
+        &self,
+        title: &str,
+        source: &str,
+        track: Option<u64>,
+    ) -> Result<Action, ApiError> {
+        let tracks = append(Vec::new(), self.track_ids_of(source, track)?)?;
+        let body = serde_json::json!({
+            "playlist": { "title": title, "sharing": "private", "tracks": tracks }
+        });
+        self.action("POST", "/playlists", Some(body.to_string()))
+    }
+
+    fn track_ids_of(&self, source: &str, track: Option<u64>) -> Result<Vec<u64>, ApiError> {
+        if let Some(track) = track {
+            return Ok(vec![track]);
+        }
+        let detail = self.playlist(source, false)?;
+        if detail.count != detail.tracks.len() as u64 {
+            return Err(ApiError::Format);
+        }
+        detail
+            .tracks
+            .iter()
+            .map(|item| item.track_id.ok_or(ApiError::Format))
+            .collect()
+    }
+
     pub fn add_to_playlist_action(
         &self,
         playlist: u64,
         source: &str,
         track: Option<u64>,
     ) -> Result<Action, ApiError> {
-        let adding = match track {
-            Some(track) => vec![track],
-            None => {
-                let detail = self.playlist(source, false)?;
-                if detail.count != detail.tracks.len() as u64 {
-                    return Err(ApiError::Format);
-                }
-                detail
-                    .tracks
-                    .iter()
-                    .map(|item| item.track_id.ok_or(ApiError::Format))
-                    .collect::<Result<_, _>>()?
-            }
-        };
+        let adding = self.track_ids_of(source, track)?;
         let tracks = append(self.playlist_track_ids(playlist)?, adding)?;
         self.playlist_tracks_action(playlist, &tracks)
     }

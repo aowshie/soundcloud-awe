@@ -12,9 +12,11 @@ use crate::theme;
 
 const WIDTH: f32 = 228.;
 const ROW: f32 = 34.;
+const CREATE: &str = "playlist-create";
 const PAD: f32 = 6.;
 const EDGE: f32 = 8.;
 const LIST_MAX: usize = 8;
+const DIVIDER: f32 = 9.;
 
 pub struct Menu {
     item: Item,
@@ -64,7 +66,46 @@ impl Root {
             from,
             stamp: self.menu_stamp,
         });
+        self.playlist_name.update(cx, |input, cx| input.clear(cx));
         cx.notify();
+    }
+
+    /// Whether the field for a new playlist's name is on screen.
+    pub(super) fn naming_playlist(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.adding)
+    }
+
+    fn create_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.playlist_name.read(cx).text().trim().to_owned();
+        let Some(item) = self.menu.as_ref().map(|menu| menu.item.clone()) else {
+            return;
+        };
+        if title.is_empty() || !self.pending_actions.insert(CREATE.to_owned()) {
+            return;
+        }
+        self.playlist_name.update(cx, |input, cx| input.clear(cx));
+        cx.notify();
+        self.perform(
+            move |session| session.create_playlist_action(&title, &item.id, item.track_id),
+            window.bounds(),
+            cx,
+            |this, done, cx| {
+                this.pending_actions.remove(CREATE);
+                if done {
+                    this.load_own_playlists(cx);
+                    this.library_view.loaded = None;
+                    if matches!(this.page, super::Page::Library(_)) {
+                        this.load_library_view(cx);
+                    }
+                } else {
+                    crate::native::warn(
+                        "Could not create the playlist.",
+                        "Не удалось создать плейлист.",
+                    );
+                }
+                cx.notify();
+            },
+        );
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
@@ -522,7 +563,9 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 .into_any_element()
         })
         .collect();
+    let mut height = rows.len() as f32 * ROW + 2. * PAD;
     if menu.adding {
+        height += DIVIDER + ROW;
         rows.push(
             div()
                 .my(px(4.))
@@ -530,16 +573,17 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 .bg(theme::stroke())
                 .into_any_element(),
         );
+        rows.push(name_field(root, cx));
         match root.own_playlists.as_ref() {
-            None => rows.push(note(crate::i18n::tr("Loading..."))),
-            Some(list) if list.is_empty() => rows.push(note(crate::i18n::tr("No playlists yet"))),
+            None => {
+                height += ROW;
+                rows.push(note(crate::i18n::tr("Loading...")))
+            }
+            Some(list) if list.is_empty() => {}
             Some(list) => {
+                let mut sets: Vec<AnyElement> = Vec::new();
                 let own = api::playlist_number(&item.id);
-                for entry in list
-                    .iter()
-                    .filter(|entry| Some(entry.id) != own)
-                    .take(LIST_MAX)
-                {
+                for entry in list.iter().filter(|entry| Some(entry.id) != own) {
                     let key = SharedString::from(format!("menu-list-{}-{}", menu.stamp, entry.id));
                     let hover = root.fades.value(&key);
                     let playlist = entry.id;
@@ -548,9 +592,10 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                     let inside = item
                         .track_id
                         .is_some_and(|track| entry.tracks.contains(&track));
-                    rows.push(
+                    sets.push(
                         root.fades
                             .pressable(div().id(key.clone()), &key)
+                            .flex_none()
                             .h(px(ROW))
                             .px(px(10.))
                             .flex()
@@ -618,11 +663,21 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                             .into_any_element(),
                     );
                 }
+                let shown = sets.len().min(LIST_MAX) as f32 * ROW;
+                height += shown;
+                rows.push(
+                    div()
+                        .id("menu-playlists")
+                        .h(px(shown))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(sets)
+                        .into_any_element(),
+                );
             }
         }
     }
-    let count = rows.len() as f32;
-    let height = count * ROW + 2. * PAD + if menu.adding { 9. } else { 0. };
     let viewport_h = root.viewport_h;
     let x = f32::from(menu.at.x)
         .min(root.viewport - WIDTH - EDGE)
@@ -654,6 +709,57 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         .with_priority(2)
         .into_any_element(),
     )
+}
+
+fn name_field(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let ready = !root.playlist_name.read(cx).text().trim().is_empty();
+    let busy = root.pending_actions.contains(CREATE);
+    let focus = root.playlist_name.read(cx).focus_handle().clone();
+    div()
+        .id("menu-new-playlist")
+        .h(px(ROW))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .cursor_text()
+        .text_size(px(13.))
+        .on_click(move |_, window, cx| window.focus(&focus, cx))
+        .on_action(cx.listener(|this, _: &super::input::Submit, window, cx| {
+            this.create_playlist(window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &super::input::Cancel, _, cx| this.close_menu(cx)))
+        .child(
+            svg()
+                .path("icons/edit.svg")
+                .flex_none()
+                .size(px(14.))
+                .text_color(theme::icon()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .opacity(if busy { 0.5 } else { 1. })
+                .child(root.playlist_name.clone()),
+        )
+        .when(ready && !busy, |el| {
+            el.child(
+                super::player::button(
+                    "menu-create-playlist",
+                    "icons/check.svg",
+                    24.,
+                    14.,
+                    Some(theme::fg()),
+                    &root.fades,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.create_playlist(window, cx)
+                })),
+            )
+        })
+        .into_any_element()
 }
 
 fn note(text: &'static str) -> AnyElement {

@@ -1568,10 +1568,16 @@ pub fn search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .items_center()
             .justify_between()
             .gap(px(24.))
-            .child(div().min_w_0().truncate().child(heading(format!(
-                "Results for \u{201c}{}\u{201d}",
-                view.query
-            ))))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(heading(if crate::i18n::ru() {
+                        format!("Результаты: «{}»", view.query)
+                    } else {
+                        format!("Results for \u{201c}{}\u{201d}", view.query)
+                    })),
+            )
             .child(segments(
                 "search-scope",
                 &options,
@@ -1639,7 +1645,11 @@ pub fn search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             found
                 .people
                 .iter()
-                .take(if view.scope == Scope::All { 6 } else { 12 })
+                .take(if view.scope == Scope::All {
+                    6
+                } else {
+                    usize::MAX
+                })
                 .map(|person| person_card(person, PERSON, root, cx).into_any_element()),
         );
         body = body.child(
@@ -1676,12 +1686,18 @@ pub fn search(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     .flex_col()
                     .gap(px(8.))
                     .when(view.scope == Scope::All, |el| el.child(section(title)))
-                    .children(
+                    .child(super::lazy::list(
+                        &root.lazy,
+                        "search",
+                        &root.detail_scroll.handle,
                         items
                             .iter()
-                            .enumerate()
-                            .map(|(index, item)| feed::card(List::Search, index, item, root, cx)),
-                    ),
+                            .map(|item| SharedString::from(item.id.clone()))
+                            .collect(),
+                        220.,
+                        8.,
+                        |index| feed::card(List::Search, index, &items[index], root, cx),
+                    )),
             );
         }
     }

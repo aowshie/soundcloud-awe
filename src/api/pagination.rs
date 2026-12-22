@@ -8,6 +8,10 @@ impl Session {
         self.paged(&format!("/users/{user_id}/track_likes?limit=200"), offset)
     }
 
+    pub fn feed_page(&self, offset: Option<&str>) -> Result<(Vec<Item>, Option<String>), ApiError> {
+        self.paged("/stream?limit=40", offset)
+    }
+
     fn paged(
         &self,
         path: &str,

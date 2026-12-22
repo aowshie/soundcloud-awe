@@ -120,6 +120,7 @@ impl Root {
             &self.search_input,
             &self.likes_filter,
             &self.library_filter,
+            &self.playlist_name,
         ] {
             input.update(cx, |input, cx| input.set_text("", cx));
         }
@@ -129,6 +130,9 @@ impl Root {
         self.library_view = Default::default();
         self.page = Page::Home;
         self.history.clear();
+        self.forward.clear();
+        self.feed_more = Default::default();
+        self.queue_view.open = false;
         self.lazy.borrow_mut().clear();
         self.home_scroll.reset();
         self.feed_scroll.reset();

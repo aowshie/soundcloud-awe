@@ -33,6 +33,7 @@ mod slider;
 mod suggest;
 mod switch;
 mod top_bar;
+mod up_next;
 mod volume;
 
 use std::cell::Cell;
@@ -68,7 +69,13 @@ const COPIED_TIME: Duration = Duration::from_millis(1600);
 const COMMENT_MAX: usize = 1000;
 const SEARCH_MAX: usize = 200;
 const HISTORY_MAX: usize = 32;
+const NEAR_END: f32 = 1600.;
+const PAGE_RETRY: Duration = Duration::from_secs(6);
+const UPDATE_POLL: Duration = Duration::from_secs(10 * 60);
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const SIDE_ITEMS: usize = 3;
+const SKIP_MAX: u8 = 5;
+const REVIVE_EVERY: Duration = Duration::from_secs(60);
 
 fn people_kind(kind: People) -> Option<api::PeopleKind> {
     match kind {
@@ -85,6 +92,7 @@ pub const HERO: f32 = 280.;
 const PAGE: &str = "page";
 const PAGE_FADE: Duration = Duration::from_millis(260);
 const RESTART_THRESHOLD_MS: u64 = 3000;
+const SEEK_STEP_MS: i64 = 5000;
 const STALE: Duration = Duration::from_secs(120);
 const LIBRARY_CONTEXTS: usize = 30;
 const LIBRARY_FOLLOWING: usize = 60;
@@ -219,6 +227,29 @@ pub struct LikesView {
     known: usize,
 }
 
+/// Loading the next page of a list; a failed page is asked for again after a pause.
+#[derive(Default)]
+struct Paging {
+    loading: bool,
+    failed: Option<Instant>,
+}
+
+impl Paging {
+    fn idle(&self) -> bool {
+        !self.loading && self.failed.is_none_or(|at| at.elapsed() > PAGE_RETRY)
+    }
+
+    fn start(&mut self) {
+        self.loading = true;
+        self.failed = None;
+    }
+
+    fn done(&mut self, ok: bool) {
+        self.loading = false;
+        self.failed = (!ok).then(Instant::now);
+    }
+}
+
 pub struct PlaylistView {
     key: u64,
     detail: Option<api::PlaylistDetail>,
@@ -234,7 +265,7 @@ pub struct PeopleView {
     people: Vec<api::Profile>,
     items: Vec<Item>,
     next: Option<String>,
-    more: bool,
+    more: Paging,
     loading: bool,
 }
 
@@ -303,6 +334,8 @@ pub struct SearchView {
     scope: Scope,
     found: api::Found,
     loading: bool,
+    next: HashMap<api::SearchKind, String>,
+    more: Paging,
 }
 
 impl SearchView {
@@ -311,6 +344,17 @@ impl SearchView {
             Scope::Albums => &self.found.albums,
             Scope::Playlists => &self.found.playlists,
             _ => &self.found.tracks,
+        }
+    }
+
+    /// What scrolling on loads more of.
+    fn kind(&self) -> Option<api::SearchKind> {
+        match self.scope {
+            Scope::All => None,
+            Scope::Tracks => Some(api::SearchKind::Tracks),
+            Scope::People => Some(api::SearchKind::People),
+            Scope::Albums => Some(api::SearchKind::Albums),
+            Scope::Playlists => Some(api::SearchKind::Playlists),
         }
     }
 }
@@ -393,6 +437,8 @@ pub struct Root {
     lyrics: HashMap<u64, lyrics::Fetched>,
     lyric_view: lyrics::View,
     eq_view: equalizer::View,
+    queue_view: up_next::View,
+    playlist_name: gpui::Entity<input::TextInput>,
     progress_bounds: Rc<Cell<Bounds<Pixels>>>,
     scrub: Option<f32>,
     shuffle: bool,
@@ -407,6 +453,8 @@ pub struct Root {
     settings_scroll: scroll::Smooth,
     settings_closed: HashSet<&'static str>,
     history: Vec<Page>,
+    forward: Vec<Page>,
+    feed_more: Paging,
     switch_spans: switch::Spans,
     viewport: f32,
     people_counts: Option<(u64, [Option<u64>; 3])>,
@@ -420,6 +468,8 @@ pub struct Root {
     applied: crate::settings::Settings,
     updating: Updating,
     checked_at: Option<std::time::Instant>,
+    /// The last check that got an answer.
+    update_known: Option<Instant>,
     settings_open: bool,
     settings_screen: settings::Screen,
     rpc_details: gpui::Entity<input::TextInput>,
@@ -495,25 +545,92 @@ pub struct Comment {
 
 gpui::actions!(
     player,
-    [TogglePlay, ZoomIn, ZoomOut, ZoomReset, CopySelection]
+    [
+        TogglePlay,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        CopySelection,
+        NextTrack,
+        PreviousTrack,
+        SeekForward,
+        SeekBackward,
+        VolumeUp,
+        VolumeDown,
+        ToggleMute,
+        ToggleLike,
+        ToggleShuffle,
+        CycleRepeat,
+        ShowQueue,
+        FocusSearch,
+        GoBack,
+        GoForward
+    ]
 );
+
+/// Jumps to this many tenths of the track.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = player, no_json)]
+struct SeekTenth(u8);
 
 const ZOOM_MIN: f32 = 0.5;
 const ZOOM_MAX: f32 = 1.5;
 const ZOOM_STEP: f32 = 0.1;
 const ZOOM_TOAST: Duration = Duration::from_millis(1400);
 
+/// The site's own shortcuts. The letters are bound by their Russian layout keys as well.
+fn shortcuts() -> Vec<gpui::KeyBinding> {
+    use gpui::KeyBinding;
+    let context = Some("Player && !TextInput");
+    let mut keys = vec![
+        KeyBinding::new("shift-right", NextTrack, context),
+        KeyBinding::new("shift-left", PreviousTrack, context),
+        KeyBinding::new("right", SeekForward, context),
+        KeyBinding::new("left", SeekBackward, context),
+        KeyBinding::new("shift-up", VolumeUp, context),
+        KeyBinding::new("shift-down", VolumeDown, context),
+    ];
+    for key in ["m", "ь"] {
+        keys.push(KeyBinding::new(key, ToggleMute, context));
+    }
+    for key in ["l", "д"] {
+        keys.push(KeyBinding::new(key, ToggleLike, context));
+    }
+    for key in ["q", "й"] {
+        keys.push(KeyBinding::new(key, ShowQueue, context));
+    }
+    for key in ["s", "ы"] {
+        keys.push(KeyBinding::new(key, FocusSearch, context));
+    }
+    for key in ["shift-l", "shift-д"] {
+        keys.push(KeyBinding::new(key, CycleRepeat, context));
+    }
+    for key in ["shift-s", "shift-ы"] {
+        keys.push(KeyBinding::new(key, ToggleShuffle, context));
+    }
+    for (tenth, key) in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        .into_iter()
+        .enumerate()
+    {
+        keys.push(KeyBinding::new(key, SeekTenth(tenth as u8), context));
+    }
+    keys
+}
+
 pub fn bind_keys(cx: &mut gpui::App) {
     input::bind(cx);
     cx.bind_keys([
         gpui::KeyBinding::new("space", TogglePlay, Some("Player && !TextInput")),
         gpui::KeyBinding::new("ctrl-c", CopySelection, Some("Player && !TextInput")),
+        gpui::KeyBinding::new("alt-left", GoBack, Some("Player && !TextInput")),
+        gpui::KeyBinding::new("alt-right", GoForward, Some("Player && !TextInput")),
         gpui::KeyBinding::new("ctrl-=", ZoomIn, None),
         gpui::KeyBinding::new("ctrl-+", ZoomIn, None),
         gpui::KeyBinding::new("ctrl-shift-=", ZoomIn, None),
         gpui::KeyBinding::new("ctrl--", ZoomOut, None),
         gpui::KeyBinding::new("ctrl-0", ZoomReset, None),
     ]);
+    cx.bind_keys(shortcuts());
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         gpui::KeyBinding::new("cmd-c", CopySelection, Some("Player && !TextInput")),
@@ -533,6 +650,12 @@ pub struct NowPlaying {
     loading: bool,
     failed: bool,
     protected: bool,
+    /// Where the track stopped when it failed.
+    resume_ms: u64,
+    /// The queue moved here by itself, so a track that can't play is skipped.
+    auto: bool,
+    skipped: u8,
+    revived: Option<Instant>,
     request: u64,
     queue_id: u64,
     waiting: bool,
@@ -641,6 +764,8 @@ impl Root {
             settings_scroll: scroll::Smooth::default(),
             settings_closed: HashSet::new(),
             history: Vec::new(),
+            forward: Vec::new(),
+            feed_more: Paging::default(),
             switch_spans: Default::default(),
             viewport: 0.,
             people_counts: None,
@@ -654,12 +779,16 @@ impl Root {
             applied: crate::settings::load(),
             updating: Updating::Idle,
             checked_at: None,
+            update_known: None,
             settings_open: false,
             status_at: Instant::now(),
             lyrics_open: false,
             lyrics: HashMap::new(),
             lyric_view: lyrics::View::default(),
             eq_view: equalizer::View::default(),
+            queue_view: up_next::View::default(),
+            playlist_name: cx
+                .new(|cx| input::TextInput::new(crate::i18n::tr("New playlist"), 100, cx)),
             settings_screen: settings::Screen::Main,
             rpc_details: cx
                 .new(|cx| input::TextInput::new("{title}", crate::settings::TEMPLATE_MAX, cx)),
@@ -722,6 +851,7 @@ impl Root {
         }
         root.load(cx);
         root.watch_audio(cx);
+        root.watch_updates(cx);
         root.apply_settings(cx);
         let (details, state) = (
             root.settings.discord.details.clone(),
@@ -986,11 +1116,12 @@ impl Root {
 
     fn refresh_library(&mut self, cx: &mut Context<Self>) {
         let session = self.session.clone();
+        let old = self.library.clone();
         cx.spawn(async move |this, cx| {
             let request_session = session.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { request_session.library() })
+                .spawn(async move { request_session.library(&old) })
                 .await;
             this.update(cx, |this, cx| {
                 if !this.same_session(&session) || this.state != State::Ready {
@@ -1167,6 +1298,10 @@ impl Root {
     }
 
     fn fetch_track(&mut self, id: u64, quiet: bool, cx: &mut Context<Self>) {
+        let sort = self
+            .track_view
+            .as_ref()
+            .map_or(api::CommentSort::Newest, |view| view.sort);
         let session = self.session.clone();
         let origin = session.clone();
         cx.spawn(async move |this, cx| {
@@ -1178,7 +1313,7 @@ impl Root {
                         let related = scope.spawn(|| session.related(id));
                         let likers = scope.spawn(|| session.likers(id, 50));
                         let timed = scope.spawn(|| session.timed_comments(id));
-                        let comments = session.comments(id, api::CommentSort::Newest);
+                        let comments = session.comments(id, sort);
                         let timed = joined(timed);
                         let ids: Vec<u64> = comments
                             .iter()
@@ -1226,7 +1361,9 @@ impl Root {
                     .as_ref()
                     .and_then(|detail| detail.item.artwork.clone());
                 view.detail = detail;
-                view.comments = comments;
+                if view.sort == sort {
+                    view.comments = comments;
+                }
                 view.timed = timed;
                 view.related = related;
                 view.likers = likers;
@@ -1658,7 +1795,7 @@ impl Root {
                 people: Vec::new(),
                 items: Vec::new(),
                 next: None,
-                more: false,
+                more: Paging::default(),
                 loading: true,
             });
         }
@@ -1685,7 +1822,10 @@ impl Root {
                         });
                         let (people, items) = match people_kind(kind) {
                             None => ((Vec::new(), None), session.all_likes(id, 2000)),
-                            Some(kind) => (session.people_page(kind, id, None), Vec::new()),
+                            Some(kind) => (
+                                session.people_page(kind, id, None).unwrap_or_default(),
+                                Vec::new(),
+                            ),
                         };
                         let (owner, avatar, counts) = joined(head);
                         (owner, avatar, counts, people, items)
@@ -1719,7 +1859,7 @@ impl Root {
                 view.avatar = avatar;
                 view.people = people;
                 view.next = next;
-                view.more = false;
+                view.more = Paging::default();
                 view.items = items;
                 view.loading = false;
                 this.request_images(images, cx);
@@ -2000,7 +2140,8 @@ impl Root {
     }
 
     fn request_hero(&mut self, url: String, cx: &mut Context<Self>) {
-        if self.heroes.contains_key(&url) {
+        let key = format!("hero:{url}");
+        if self.heroes.contains_key(&url) || !self.requested.insert(key.clone()) {
             return;
         }
         let scale = self.scale;
@@ -2014,8 +2155,9 @@ impl Root {
                     Some((hero, thumb::ambient(&bytes)))
                 })
                 .await;
-            if let Some((image, ambient)) = loaded {
-                this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
+                this.requested.remove(&key);
+                if let Some((image, ambient)) = loaded {
                     if this.heroes.len() >= HERO_CAP {
                         this.heroes.clear();
                         this.ambients.clear();
@@ -2025,9 +2167,9 @@ impl Root {
                     }
                     this.heroes.insert(url, image);
                     cx.notify();
-                })
-                .ok();
-            }
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -2355,6 +2497,8 @@ impl Root {
             scope: Scope::All,
             found: api::Found::default(),
             loading: true,
+            next: HashMap::new(),
+            more: Paging::default(),
         });
         if self.page == Page::Search {
             self.show(Page::Search, cx);
@@ -2370,7 +2514,7 @@ impl Root {
             cx.spawn(async move |this, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { session.search_section(&query, kind) })
+                    .spawn(async move { session.search_section(&query, kind, None) })
                     .await;
                 this.update(cx, |this, cx| {
                     if !this.same_session(&origin) {
@@ -2410,6 +2554,9 @@ impl Root {
                             *slot = total;
                         }
                     }
+                    if let Some(next) = found.next {
+                        view.next.insert(kind, next);
+                    }
                     view.found.tracks.extend(found.tracks);
                     view.found.people.extend(found.people);
                     view.found.albums.extend(found.albums);
@@ -2426,11 +2573,149 @@ impl Root {
             .detach();
         }
     }
+
+    fn near_end(handle: &gpui::ScrollHandle) -> bool {
+        f32::from(handle.bounds().size.height) > 0.
+            && f32::from(handle.max_offset().y) + f32::from(handle.offset().y) < NEAR_END
+    }
+
+    fn more_search_if_near_end(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Search || !Self::near_end(&self.detail_scroll.handle) {
+            return;
+        }
+        let Some(view) = self
+            .search_view
+            .as_mut()
+            .filter(|view| !view.loading && view.more.idle())
+        else {
+            return;
+        };
+        let Some((kind, next)) = view
+            .kind()
+            .and_then(|kind| Some((kind, view.next.get(&kind)?.clone())))
+        else {
+            return;
+        };
+        view.more.start();
+        let generation = view.generation.clone();
+        let query = view.query.clone();
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.search_section(&query, kind, Some(&next)) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                let Some(view) = this
+                    .search_view
+                    .as_mut()
+                    .filter(|view| Rc::ptr_eq(&view.generation, &generation))
+                else {
+                    return;
+                };
+                view.more.done(result.is_ok());
+                cx.notify();
+                let Ok(found) = result else {
+                    return;
+                };
+                let empty = match kind {
+                    api::SearchKind::People => found.people.is_empty(),
+                    api::SearchKind::Tracks => found.tracks.is_empty(),
+                    api::SearchKind::Albums => found.albums.is_empty(),
+                    api::SearchKind::Playlists => found.playlists.is_empty(),
+                };
+                match found.next.filter(|_| !empty) {
+                    Some(next) => view.next.insert(kind, next),
+                    None => view.next.remove(&kind),
+                };
+                let known: HashSet<u64> = view.found.people.iter().map(|p| p.id).collect();
+                view.found.people.extend(
+                    found
+                        .people
+                        .into_iter()
+                        .filter(|person| !known.contains(&person.id)),
+                );
+                let mut waves = Vec::new();
+                let mut sets = Vec::new();
+                for (list, items) in [
+                    (&mut view.found.tracks, found.tracks),
+                    (&mut view.found.albums, found.albums),
+                    (&mut view.found.playlists, found.playlists),
+                ] {
+                    let fresh = unseen(list, items);
+                    waves.extend(fresh.iter().filter_map(|item| item.waveform.clone()));
+                    sets.extend(fresh.iter().filter(|item| item.track_id.is_none()).cloned());
+                    list.extend(fresh);
+                }
+                this.request_sets(&sets, cx);
+                this.request_waves(waves, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn more_feed_if_near_end(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Feed && Self::near_end(&self.feed_scroll.handle) {
+            self.load_more_feed(cx);
+        }
+    }
+
+    fn load_more_feed(&mut self, cx: &mut Context<Self>) {
+        if self.state != State::Ready || !self.feed_more.idle() {
+            return;
+        }
+        let Some(next) = self.library.feed_next.clone() else {
+            return;
+        };
+        self.feed_more.start();
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let request = next.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { session.feed_page(Some(&request)) })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                this.feed_more.done(result.is_ok());
+                cx.notify();
+                // A refresh meanwhile started the feed over.
+                if this.library.feed_next.as_ref() != Some(&next) {
+                    return;
+                }
+                let Ok((items, next)) = result else {
+                    return;
+                };
+                this.library.feed_next = next.filter(|_| !items.is_empty());
+                let fresh = unseen(&this.library.feed, items);
+                this.library.feed.extend(fresh.iter().cloned());
+                this.extend_queue(List::Feed, &fresh);
+                this.request_sets(&fresh, cx);
+                let waves = fresh
+                    .iter()
+                    .filter_map(|item| item.waveform.clone())
+                    .collect();
+                this.request_waves(waves, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn select_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if let Some(view) = self.search_view.as_mut()
             && view.scope != scope
         {
             view.scope = scope;
+            view.more.failed = None;
             if matches!(scope, Scope::Albums | Scope::Playlists) {
                 let sets = view.items().to_vec();
                 self.request_sets(&sets, cx);
@@ -2648,23 +2933,21 @@ impl Root {
         let Some(next) = self
             .people_view
             .as_ref()
-            .filter(|view| view.kind == kind && view.id == id && !view.loading && !view.more)
+            .filter(|view| view.kind == kind && view.id == id && !view.loading && view.more.idle())
             .and_then(|view| view.next.clone())
         else {
             return;
         };
-        let handle = &self.detail_scroll.handle;
-        let left = f32::from(handle.max_offset().y) + f32::from(handle.offset().y);
-        if left >= 1600. {
+        if !Self::near_end(&self.detail_scroll.handle) {
             return;
         }
         if let Some(view) = self.people_view.as_mut() {
-            view.more = true;
+            view.more.start();
         }
         let session = self.session.clone();
         let origin = session.clone();
         cx.spawn(async move |this, cx| {
-            let (people, next) = cx
+            let result = cx
                 .background_executor()
                 .spawn(async move { session.people_page(api_kind, id, Some(&next)) })
                 .await;
@@ -2679,6 +2962,11 @@ impl Root {
                 else {
                     return;
                 };
+                view.more.done(result.is_ok());
+                cx.notify();
+                let Ok((people, next)) = result else {
+                    return;
+                };
                 let known: HashSet<u64> = view.people.iter().map(|person| person.id).collect();
                 let fresh = people.len();
                 view.people.extend(
@@ -2687,8 +2975,6 @@ impl Root {
                         .filter(|person| !known.contains(&person.id)),
                 );
                 view.next = next.filter(|_| fresh > 0);
-                view.more = false;
-                cx.notify();
             })
             .ok();
         })
@@ -3034,11 +3320,14 @@ impl Root {
                     return;
                 }
                 let mut full = std::mem::take(library);
+                let Ok(old) = this.update(cx, |this, _| this.library.clone()) else {
+                    return;
+                };
                 let worker = session.clone();
                 *library = cx
                     .background_executor()
                     .spawn(async move {
-                        worker.complete_library(&mut full);
+                        worker.complete_library(&mut full, &old);
                         full
                     })
                     .await;
@@ -3064,11 +3353,6 @@ impl Root {
                         this.load_liked_sets(cx);
                         this.load_reposts(cx);
                         this.load_conversations(cx);
-                        if this.settings.general.check_updates_on_startup
-                            && this.requested.insert("update-check".to_owned())
-                        {
-                            this.check_update(true, cx);
-                        }
                     }
                     Err(ApiError::Unauthorized) => this.state = State::SessionUnverified,
                     Err(_) if this.library.account.is_some() => this.state = State::Cached,
@@ -3465,6 +3749,9 @@ impl Root {
         self.library_filter.update(cx, |input, _| {
             input.set_placeholder(crate::i18n::tr("Filter"))
         });
+        self.playlist_name.update(cx, |input, _| {
+            input.set_placeholder(crate::i18n::tr("New playlist"))
+        });
     }
 
     fn toggle_settings(&mut self, cx: &mut Context<Self>) {
@@ -3483,6 +3770,7 @@ impl Root {
             &self.likes_filter,
             &self.library_filter,
             &self.width_input,
+            &self.playlist_name,
             &self.comment.input,
         ]
         .into_iter()
@@ -3615,6 +3903,32 @@ impl Root {
         cx.notify();
     }
 
+    /// Checks right at the start, whether or not SoundCloud loads, and then every few hours:
+    /// the app can stay in the tray for days.
+    fn watch_updates(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let alive = this.update(cx, |this, cx| {
+                    let due = this
+                        .update_known
+                        .is_none_or(|at| at.elapsed() > UPDATE_EVERY);
+                    let free = matches!(
+                        this.updating,
+                        Updating::Idle | Updating::Latest | Updating::Failed
+                    );
+                    if due && free && this.settings.general.check_updates_on_startup {
+                        this.check_update(true, cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(UPDATE_POLL).await;
+            }
+        })
+        .detach();
+    }
+
     fn check_update(&mut self, quiet: bool, cx: &mut Context<Self>) {
         self.updating = Updating::Checking;
         self.checked_at = Some(std::time::Instant::now());
@@ -3624,6 +3938,9 @@ impl Root {
                 .spawn(async move { crate::update::check() })
                 .await;
             this.update(cx, |this, cx| {
+                if result.is_ok() {
+                    this.update_known = Some(Instant::now());
+                }
                 this.updating = match result {
                     Ok(Some(update)) => Updating::Available(update),
                     Ok(None) if quiet => Updating::Idle,
@@ -3898,9 +4215,20 @@ impl Render for Root {
         if !wanted.is_empty() {
             self.request_images(wanted, cx);
         }
+        if !self.naming_playlist()
+            && self
+                .playlist_name
+                .read(cx)
+                .focus_handle()
+                .is_focused(window)
+        {
+            window.focus(&self.focus, cx);
+        }
         self.more_likes_if_near_end(cx);
         self.more_user_if_near_end(cx);
         self.more_people_if_near_end(cx);
+        self.more_search_if_near_end(cx);
+        self.more_feed_if_near_end(cx);
         self.lyrics_tick(cx);
         self.suggest_tick(cx);
         if self.ambient_live.replace(false) && !self.ambient_tick && window.is_window_active() {
@@ -3946,6 +4274,31 @@ impl Render for Root {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle(cx)))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &NextTrack, _, cx| this.next(cx)))
+            .on_action(cx.listener(|this, _: &PreviousTrack, _, cx| this.previous(cx)))
+            .on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_by(SEEK_STEP_MS, cx)))
+            .on_action(cx.listener(|this, _: &SeekBackward, _, cx| this.seek_by(-SEEK_STEP_MS, cx)))
+            .on_action(cx.listener(|this, action: &SeekTenth, _, cx| {
+                this.seek(f32::from(action.0) / 10., cx)
+            }))
+            .on_action(cx.listener(|this, _: &VolumeUp, _, cx| this.step_volume(true, cx)))
+            .on_action(cx.listener(|this, _: &VolumeDown, _, cx| this.step_volume(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleMute, _, cx| this.toggle_mute(cx)))
+            .on_action(cx.listener(|this, _: &ToggleLike, window, cx| {
+                if this.now.is_some() {
+                    this.toggle_like(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| this.toggle_shuffle(cx)))
+            .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| this.cycle_repeat(cx)))
+            .on_action(cx.listener(|this, _: &ShowQueue, _, cx| this.toggle_up_next(cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                let focus = this.search_input.read(cx).focus_handle().clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &GoBack, _, cx| this.back(cx)))
+            .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 this.zoom_to(this.zoom + ZOOM_STEP, window, cx)
             }))
@@ -3970,6 +4323,10 @@ impl Render for Root {
             .on_mouse_down(
                 gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
                 cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.back(cx)),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.go_forward(cx)),
             )
             .child(
                 div().absolute().inset_0().flex().child(
@@ -4014,6 +4371,7 @@ impl Render for Root {
             )
             .children(player::render(self, cx))
             .children(equalizer::render(self, cx))
+            .children(up_next::render(self, cx))
             .when(panel > 0.01, |el| {
                 el.child(settings::overlay(self, panel, cx))
             })
@@ -4042,6 +4400,15 @@ impl Render for Root {
             .children(menu::render(self, cx))
             .children(picture::render(self, window, cx))
     }
+}
+
+/// The `items` that `list` does not have yet, each once.
+fn unseen(list: &[Item], items: Vec<Item>) -> Vec<Item> {
+    let mut seen: HashSet<String> = list.iter().map(|item| item.id.clone()).collect();
+    items
+        .into_iter()
+        .filter(|item| seen.insert(item.id.clone()))
+        .collect()
 }
 
 fn joined<T: Default>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
@@ -4250,4 +4617,12 @@ pub fn glass_fade(radius: f32, hover: f32, shown: f32) -> impl IntoElement {
         )
         .child(tint)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shortcuts_are_valid() {
+        assert_eq!(super::shortcuts().len(), 28);
+    }
 }

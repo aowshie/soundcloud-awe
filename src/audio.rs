@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use crate::widget::Widget;
 
-use rodio::{ChannelCount, DeviceSinkBuilder, Player, SampleRate, Source};
+use rodio::cpal::ErrorKind;
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::formats::probe::Hint;
@@ -24,6 +25,8 @@ const FETCH_ATTEMPTS: usize = 3;
 const TICK: Duration = Duration::from_millis(10);
 const PLAY_TICK: Duration = Duration::from_millis(50);
 const PAUSE_TICK: Duration = Duration::from_millis(250);
+/// A device change comes as a burst of events; the new default is settled after this.
+const DEVICE_SETTLE: Duration = Duration::from_millis(200);
 const WEB_IDLE: Duration = Duration::from_secs(60);
 pub const MAX_GAIN: f32 = 6.25;
 const KNEE: f32 = 0.9;
@@ -510,11 +513,51 @@ struct Playback {
     attached: bool,
 }
 
+/// The open output device. The system does not move a stream to another device by itself, so
+/// `lost` is set when the default device changes or goes away, and a new output is opened.
+struct Output {
+    player: Player,
+    lost: Arc<AtomicBool>,
+    _sink: MixerDeviceSink,
+}
+
+impl Output {
+    fn open(volume: f32) -> Option<Self> {
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        let mut sink = DeviceSinkBuilder::from_default_device()
+            .ok()
+            .and_then(|builder| {
+                builder
+                    .with_error_callback(move |error| {
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated
+                        ) {
+                            flag.store(true, Ordering::SeqCst);
+                        }
+                    })
+                    .open_sink_or_fallback()
+                    .ok()
+            })
+            .or_else(|| DeviceSinkBuilder::open_default_sink().ok())?;
+        sink.log_on_drop(false);
+        let player = Player::connect_new(sink.mixer());
+        player.set_volume(volume);
+        Some(Self {
+            player,
+            lost,
+            _sink: sink,
+        })
+    }
+
+    fn lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+}
+
 fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
-    let mut device = DeviceSinkBuilder::open_default_sink().ok();
-    let mut player = device
-        .as_ref()
-        .map(|device| Player::connect_new(device.mixer()));
+    let mut output = Output::open(1.);
     let mut volume = 1.;
     let mut current: Option<Playback> = None;
     let mut paused = false;
@@ -538,14 +581,6 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 let load = match command {
                     Command::Load(hls, position, head) => {
                         paused = false;
-                        if player.is_none() {
-                            device = DeviceSinkBuilder::open_default_sink().ok();
-                            player = device.as_ref().map(|device| {
-                                let fresh = Player::connect_new(device.mixer());
-                                fresh.set_volume(volume);
-                                fresh
-                            });
-                        }
                         Some((hls, position, head))
                     }
                     Command::Seek(position) => current
@@ -563,15 +598,15 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                         if let Some(playback) = current.take() {
                             playback.queue.cancel();
                         }
-                        if let Some(player) = &player {
-                            player.clear();
+                        if let Some(output) = &output {
+                            output.player.clear();
                         }
                         None
                     }
                     Command::Volume(level) => {
                         volume = level;
-                        if let Some(player) = &player {
-                            player.set_volume(level);
+                        if let Some(output) = &output {
+                            output.player.set_volume(level);
                         }
                         None
                     }
@@ -580,24 +615,39 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                     if let Some(playback) = current.take() {
                         playback.queue.cancel();
                     }
-                    if let Some(player) = &player {
-                        player.clear();
+                    if let Some(output) = &output {
+                        output.player.clear();
                     }
                     current = Some(start(hls, position, head));
                 }
-                if let Some(player) = &player {
+                if let Some(output) = &output {
                     if paused {
-                        player.pause()
+                        output.player.pause()
                     } else {
-                        player.play()
+                        output.player.play()
                     }
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if let (Some(playback), Some(player)) = (current.as_mut(), &player)
-            && !playback.attached
+        if let Some(playback) = current.as_mut()
+            && !paused
+            && output.as_ref().is_none_or(Output::lost)
+        {
+            // The decoded samples outlive the device, so playback goes on where it stopped.
+            if output.take().is_some() {
+                std::thread::sleep(DEVICE_SETTLE);
+            }
+            output = Output::open(volume);
+            playback.attached = false;
+            // Without any device the track waits, paused, for one to come back.
+            paused = output.is_none();
+        }
+        if let (Some(playback), Some(player)) = (
+            current.as_mut(),
+            output.as_ref().map(|output| &output.player),
+        ) && !playback.attached
             && let Some(&(rate, channels)) = playback.queue.format.get()
             && let (Some(rate), Some(channels)) = (NonZero::new(rate), NonZero::new(channels))
         {
@@ -622,7 +672,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
             None => Status::default(),
             Some(playback) => {
                 let queue = &playback.queue;
-                let failed = queue.failed.load(Ordering::SeqCst) || player.is_none();
+                let failed = queue.failed.load(Ordering::SeqCst);
                 let done = queue.done.load(Ordering::SeqCst);
                 let empty = queue.empty();
                 let played_ms = queue
@@ -636,7 +686,7 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<Status>>) {
                 let ended = !failed
                     && done
                     && empty
-                    && player.as_ref().is_some_and(|player| player.empty());
+                    && output.as_ref().is_some_and(|output| output.player.empty());
                 Status {
                     loaded: true,
                     playing: !paused && !failed && !ended,
@@ -811,7 +861,7 @@ mod tests {
     #[ignore]
     fn first_seconds_decode() {
         let session = Session::new(crate::token::load());
-        let library = session.library().unwrap();
+        let library = session.library(&crate::api::Library::default()).unwrap();
         let track = library
             .shelves
             .iter()

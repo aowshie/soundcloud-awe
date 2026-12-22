@@ -47,6 +47,8 @@ impl Root {
             {
                 self.load_likes(true, cx);
             }
+        } else if now.source == Some(List::Feed) {
+            self.load_more_feed(cx);
         } else if let Some(more) = now
             .more
             .as_ref()
@@ -176,6 +178,7 @@ impl Root {
                 now.original.push(next.clone());
                 now.queue.push(next);
                 now.index = now.queue.len() - 1;
+                now.auto = true;
                 this.start_current(cx);
                 if let Some(url) = art {
                     this.request_images(vec![url], cx);
@@ -274,6 +277,10 @@ impl Root {
             loading: true,
             failed: false,
             protected: false,
+            resume_ms: 0,
+            auto: false,
+            skipped: 0,
+            revived: None,
             request,
             queue_id: request,
             waiting: false,
@@ -346,6 +353,7 @@ impl Root {
             .start_ratio
             .take()
             .map_or(0, |ratio| (length as f32 * ratio.clamp(0., 1.)) as u64);
+        now.resume_ms = start_ms;
         self.audio.stop();
         self.status = Status::default();
         self.prefetched
@@ -384,7 +392,13 @@ impl Root {
                             this.audio.load_web(track_id, start_ms);
                         } else {
                             now.failed = true;
+                            this.skip_unplayable(cx);
                         }
+                    }
+                    // Not there, or nothing to play: the network is fine, so the next may work.
+                    Err(ApiError::Format | ApiError::Status(403 | 404)) => {
+                        now.failed = true;
+                        this.skip_unplayable(cx);
                     }
                     Err(_) => now.failed = true,
                 }
@@ -471,7 +485,7 @@ impl Root {
             return;
         };
         if now.failed {
-            self.start_current(cx);
+            self.restart_at(now.resume_ms, cx);
         } else if self.status.ended {
             self.audio.seek(0);
         } else if self.status.playing {
@@ -485,6 +499,33 @@ impl Root {
         }
     }
 
+    /// Starts the current track again from `at_ms`, as the same play.
+    fn restart_at(&mut self, at_ms: u64, cx: &mut Context<Self>) {
+        let Some((length, pending)) = self
+            .now
+            .as_ref()
+            .and_then(|now| Some((now.queue.get(now.index)?.duration_ms, now.history_pending)))
+        else {
+            return;
+        };
+        self.start_ratio = (length > 0).then(|| at_ms as f32 / length as f32);
+        self.start_current(cx);
+        if let Some(now) = self.now.as_mut() {
+            now.history_pending = pending;
+        }
+    }
+
+    /// Goes on past a track that can't play, as the site does, unless the user picked it.
+    fn skip_unplayable(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_mut() else {
+            return;
+        };
+        if now.auto && now.skipped < SKIP_MAX && now.index + 1 < now.queue.len() {
+            now.skipped += 1;
+            self.advance(false, cx);
+        }
+    }
+
     pub(super) fn next(&mut self, cx: &mut Context<Self>) {
         self.advance(self.repeat != Repeat::Off, cx);
     }
@@ -493,6 +534,7 @@ impl Root {
         let Some(now) = self.now.as_mut() else {
             return;
         };
+        now.auto = true;
         if now.index + 1 < now.queue.len() {
             now.index += 1;
             self.start_current(cx);
@@ -576,13 +618,80 @@ impl Root {
             self.audio.seek(0);
         } else {
             now.index -= 1;
+            now.auto = false;
             self.start_current(cx);
+        }
+    }
+
+    pub(super) fn seek_by(&mut self, ms: i64, cx: &mut Context<Self>) {
+        let length = self.status.duration_ms;
+        if length > 0 {
+            let at = self
+                .status
+                .position_ms
+                .saturating_add_signed(ms)
+                .min(length);
+            self.seek(at as f32 / length as f32, cx);
+        }
+    }
+
+    pub(super) fn play_queued(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(now) = self.now.as_mut().filter(|now| index < now.queue.len()) else {
+            return;
+        };
+        if now.index == index {
+            self.toggle(cx);
+            return;
+        }
+        now.index = index;
+        now.auto = false;
+        self.start_current(cx);
+        self.top_up_queue(cx);
+    }
+
+    pub(super) fn remove_queued(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(now) = self.now.as_mut()
+            && now.remove(index)
+        {
+            self.prefetch_next(cx);
+            self.top_up_queue(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn move_queued(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let shuffle = self.shuffle;
+        if let Some(now) = self.now.as_mut()
+            && now.reorder(from, to)
+        {
+            if !shuffle {
+                now.original = now.queue.clone();
+            }
+            self.prefetch_next(cx);
+            cx.notify();
+        }
+    }
+
+    /// Drops everything after the current track, and what would be loaded after it.
+    pub(super) fn clear_queued(&mut self, cx: &mut Context<Self>) {
+        if let Some(now) = self.now.as_mut() {
+            now.queue.truncate(now.index + 1);
+            now.original = now.queue.clone();
+            now.source = None;
+            now.tab = None;
+            now.more = None;
+            now.waiting = false;
+            cx.notify();
         }
     }
 
     pub(super) fn seek(&mut self, ratio: f32, cx: &mut Context<Self>) {
         if self.status.duration_ms > 0 && !self.starting() {
             let target = (self.status.duration_ms as f32 * ratio) as u64;
+            if self.now.as_ref().is_some_and(|now| now.failed) {
+                self.restart_at(target, cx);
+                return;
+            }
             self.status.position_ms = target;
             self.status_at = std::time::Instant::now();
             self.audio.seek(target);
@@ -611,6 +720,9 @@ impl Root {
                         && now.confirm_playback(this.status, status)
                         && let Some(item) = now.queue.get(now.index).cloned()
                     {
+                        if let Some(now) = this.now.as_mut() {
+                            now.skipped = 0;
+                        }
                         this.note_played(item, cx);
                     }
                     let moved_only = Status {
@@ -632,7 +744,20 @@ impl Root {
                     if let Some(now) = this.now.as_mut()
                         && failed
                     {
+                        now.resume_ms = status.position_ms.max(now.resume_ms);
+                        let at = now.resume_ms;
+                        // The media links expire during a long pause; fresh ones go on from here.
+                        let revive = !now.protected
+                            && now.revived.is_none_or(|at| at.elapsed() > REVIVE_EVERY);
+                        if revive {
+                            now.revived = Some(Instant::now());
+                            this.restart_at(at, cx);
+                            return;
+                        }
                         now.failed = true;
+                        if now.protected {
+                            this.skip_unplayable(cx);
+                        }
                     }
                     if finished {
                         this.finished(cx);
@@ -649,6 +774,37 @@ impl Root {
 }
 
 impl NowPlaying {
+    /// Takes a track that is not playing out of the queue.
+    fn remove(&mut self, index: usize) -> bool {
+        if index == self.index || index >= self.queue.len() {
+            return false;
+        }
+        let gone = self.queue.remove(index);
+        if index < self.index {
+            self.index -= 1;
+        }
+        if let Some(at) = self.original.iter().position(|item| item.id == gone.id) {
+            self.original.remove(at);
+        }
+        true
+    }
+
+    /// Moves a track to the place of another; the current one keeps playing.
+    fn reorder(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from.max(to) >= self.queue.len() {
+            return false;
+        }
+        let item = self.queue.remove(from);
+        self.queue.insert(to, item);
+        self.index = if from == self.index {
+            to
+        } else {
+            let index = self.index - usize::from(from < self.index);
+            index + usize::from(to <= index)
+        };
+        true
+    }
+
     fn begin_track(&mut self) {
         self.request += 1;
         self.autoplay = false;
@@ -696,6 +852,32 @@ mod tests {
         let more = now.more.unwrap();
         assert!(more.loading && !more.resume);
         assert_eq!(more.next.as_deref(), Some("cursor"));
+    }
+    #[test]
+    fn queue_edits_keep_the_current_track() {
+        let item = |id: usize| Item {
+            id: id.to_string(),
+            ..Default::default()
+        };
+        let build = || NowPlaying {
+            queue: (0..5).map(item).collect(),
+            original: (0..5).map(item).collect(),
+            index: 2,
+            ..Default::default()
+        };
+        for from in 0..5 {
+            for to in 0..5 {
+                let mut now = build();
+                assert_eq!(now.reorder(from, to), from != to);
+                assert_eq!(now.queue[now.index].id, "2", "{from} -> {to}");
+                assert_eq!(now.queue[to].id, from.to_string());
+            }
+            let mut now = build();
+            assert_eq!(now.remove(from), from != 2);
+            assert_eq!(now.queue[now.index].id, "2");
+            assert_eq!(now.original.len(), now.queue.len());
+        }
+        assert!(!build().reorder(0, 5) && !build().remove(5));
     }
     #[test]
     fn history_needs_playback_and_only_fires_once() {

@@ -10,16 +10,33 @@ impl Root {
             }
             return;
         }
-        self.history.push(self.page);
-        if self.history.len() > HISTORY_MAX {
-            self.history.remove(0);
-        }
+        self.forward.clear();
+        self.remember();
         self.show(page, cx);
     }
 
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_peek();
+        self.close_menu(cx);
         if let Some(page) = self.history.pop() {
+            self.forward.push(self.page);
             self.show(page, cx);
+        }
+    }
+
+    pub(super) fn go_forward(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_peek();
+        self.close_menu(cx);
+        if let Some(page) = self.forward.pop() {
+            self.remember();
+            self.show(page, cx);
+        }
+    }
+
+    fn remember(&mut self) {
+        self.history.push(self.page);
+        if self.history.len() > HISTORY_MAX {
+            self.history.remove(0);
         }
     }
 

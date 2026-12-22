@@ -71,7 +71,7 @@ mod tests {
     #[ignore]
     fn relike_through_webview() {
         let session = Session::new(crate::token::load());
-        let library = session.library().unwrap();
+        let library = session.library(&crate::api::Library::default()).unwrap();
         let user = library.user_id.unwrap();
         let track = *library.liked.iter().next().unwrap();
         let action = session.like_action(user, track, true).unwrap();
@@ -94,7 +94,7 @@ mod tests {
     #[ignore]
     fn comment_unlike_through_webview() {
         let session = Session::new(crate::token::load());
-        let library = session.library().unwrap();
+        let library = session.library(&crate::api::Library::default()).unwrap();
         let track = *library.liked.iter().next().unwrap();
         let comments = session.comments(track, crate::api::CommentSort::Newest);
         let ids: Vec<u64> = comments.iter().map(|comment| comment.id).collect();
@@ -126,7 +126,7 @@ mod tests {
     #[ignore]
     fn empty_comment_reaches_api() {
         let session = Session::new(crate::token::load());
-        let library = session.library().unwrap();
+        let library = session.library(&crate::api::Library::default()).unwrap();
         let track = *library.liked.iter().next().unwrap();
         let action = session.comment_action(track, "", 0).unwrap();
         let (control, events) = super::open(&action, Default::default(), 1.).unwrap();

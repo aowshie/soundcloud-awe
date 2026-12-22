@@ -15,6 +15,7 @@ use crate::theme;
 
 const WIDTH: f32 = 88.;
 const HIT: f32 = 20.;
+const STEP: f32 = 0.05;
 const MUTE: Duration = Duration::from_millis(170);
 const THICKNESS: f32 = 6.;
 const HOVER: &str = "volume-hover";
@@ -156,7 +157,12 @@ impl Root {
         self.audio.set_volume(gain(self.volume.level));
     }
 
-    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn step_volume(&mut self, up: bool, cx: &mut Context<Self>) {
+        let step = if up { STEP } else { -STEP };
+        self.set_volume(((self.volume.level + step) / STEP).round() * STEP, cx);
+    }
+
+    pub(super) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         if self.volume.level > 0. {
             self.volume.restore = self.volume.level;
             self.set_volume(0., cx);

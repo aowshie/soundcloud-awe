@@ -7,6 +7,9 @@ use crate::theme;
 use crate::theme::EDGE;
 
 const CARD: f32 = 168.;
+const CARD_GAP: f32 = 20.;
+const CARD_HEIGHT: f32 = CARD + 46.;
+const SHELF: f32 = CARD_HEIGHT + 46.;
 const NEW_TRACKS: usize = 5;
 const FADE: f32 = 120.;
 const ARROW: f32 = 40.;
@@ -35,12 +38,20 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     .child(crate::i18n::tr("Nothing here yet.")),
             )
         })
-        .children(
-            shelves
-                .iter()
-                .enumerate()
-                .map(|(index, shelf)| section(index, shelf, root, cx)),
-        );
+        .when(!shelves.is_empty(), |el| {
+            el.child(super::lazy::list(
+                &root.lazy,
+                "home",
+                &root.home_scroll.handle,
+                shelves
+                    .iter()
+                    .map(|shelf| SharedString::from(shelf.id.clone()))
+                    .collect(),
+                SHELF,
+                32.,
+                |index| section(index, &shelves[index], root, cx),
+            ))
+        });
     let width = side::WIDTH + super::feed::SIDE_SPACE;
     div().flex_1().min_h_0().flex().child(
         page()
@@ -312,6 +323,15 @@ fn page() -> gpui::Stateful<gpui::Div> {
         .gap(px(32.))
 }
 
+/// The cards on screen when a shelf is scrolled by `offset`, and one more on each side.
+fn visible(offset: f32, width: f32, count: usize) -> std::ops::Range<usize> {
+    let step = CARD + CARD_GAP;
+    let first = ((offset - EDGE) / step).floor() as usize;
+    let last = ((offset + width - EDGE) / step).ceil() as usize;
+    let end = (last + 1).min(count);
+    first.saturating_sub(1).min(end)..end
+}
+
 fn section(
     shelf_index: usize,
     shelf: &Shelf,
@@ -393,20 +413,40 @@ fn section(
                     .text_color(theme::fg()),
             )
     };
+    let width = match f32::from(handle.bounds().size.width) {
+        width if width > 0. => width,
+        _ => root.viewport,
+    };
+    let count = shelf.items.len();
+    let shown = visible(offset, width, count);
+    // A click on the arrow slides by most of a page: its covers are asked for in advance.
+    let page = shown.len();
+    let near = shown.start.saturating_sub(page)..(shown.end + page).min(count);
+    for item in &shelf.items[near] {
+        root.image(item.artwork.as_ref(), CARD);
+    }
+    let blank = |cards: usize| {
+        (cards > 0).then(|| {
+            div()
+                .flex_none()
+                .w(px(cards as f32 * (CARD + CARD_GAP) - CARD_GAP))
+        })
+    };
     let row = div()
         .id(SharedString::from(shelf.id.clone()))
+        .min_h(px(CARD_HEIGHT))
         .flex()
         .gap(px(20.))
         .px(px(EDGE))
         .overflow_x_scroll()
         .track_scroll(&handle)
+        .children(blank(shown.start))
         .children(
-            shelf
-                .items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| card(shelf_index, index, item, root, cx)),
+            shown
+                .clone()
+                .map(|index| card(shelf_index, index, &shelf.items[index], root, cx)),
         )
+        .children(blank(count - shown.end))
         .child(div().flex_none().w(px(EDGE - 20.)));
     div()
         .flex()
@@ -537,4 +577,27 @@ fn card(
             cx,
         ))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cards_near_the_screen_are_built() {
+        assert_eq!(visible(0., 1000., 0), 0..0);
+        assert_eq!(visible(0., 1000., 3), 0..3);
+        let step = CARD + CARD_GAP;
+        for offset in 0..6000 {
+            let offset = offset as f32;
+            let shown = visible(offset, 1000., 40);
+            assert!(shown.len() < 10);
+            for index in 0..40 {
+                let left = EDGE + index as f32 * step - offset;
+                if left + CARD > 0. && left < 1000. {
+                    assert!(shown.contains(&index), "{index} at {offset}");
+                }
+            }
+        }
+    }
 }

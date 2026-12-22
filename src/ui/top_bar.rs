@@ -21,14 +21,6 @@ pub fn render(
     cx: &mut Context<Root>,
 ) -> impl IntoElement {
     let fades = &root.fades;
-    let page = root.page;
-    let own_likes = root
-        .library
-        .user_id
-        .is_some_and(|id| page == Page::People(People::Likes, id));
-    let back = !root.history.is_empty()
-        && !own_likes
-        && !matches!(page, Page::Home | Page::Feed | Page::Library(_));
     let left = root.settings.titlebar.buttons_side == crate::settings::Side::Left;
     let room = if left { 12. } else { 96. };
     let split = root.bar_split();
@@ -60,7 +52,7 @@ pub fn render(
         .child(
             div()
                 .relative()
-                .child(navigation(root, back, !left, cx))
+                .child(navigation(root, !left, cx))
                 .child(edge_probe(root.bar_room.clone(), true)),
         )
         .child(div().flex_1())
@@ -90,7 +82,7 @@ fn icon(path: &'static str, size: f32) -> gpui::Svg {
     svg().path(path).size(px(size)).flex_none()
 }
 
-fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> impl IntoElement {
+fn navigation(root: &Root, edge: bool, cx: &mut Context<Root>) -> impl IntoElement {
     let page = root.page;
     let fades = &root.fades;
     let mut choices = vec![switch::Choice {
@@ -164,7 +156,8 @@ fn navigation(root: &Root, back: bool, edge: bool, cx: &mut Context<Root>) -> im
                 .p(px(4.))
                 .rounded_full()
                 .child(glass(18., 0.))
-                .child(back_button(back, fades, cx))
+                .child(history_button(true, root, cx))
+                .child(history_button(false, root, cx))
                 .child(refresh_button(root, cx))
                 .child(switch::render("nav", 14., choices, root, cx)),
         )
@@ -204,29 +197,41 @@ fn refresh_button(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         )
 }
 
-fn back_button(enabled: bool, fades: &Fades, cx: &mut Context<Root>) -> impl IntoElement {
-    let hover = if enabled { fades.value("back") } else { 0. };
+fn history_button(back: bool, root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
+    let fades = &root.fades;
+    let (id, path, enabled) = if back {
+        ("back", "icons/back.svg", !root.history.is_empty())
+    } else {
+        (
+            "forward",
+            "icons/chevron_right.svg",
+            !root.forward.is_empty(),
+        )
+    };
+    let hover = if enabled { fades.value(id) } else { 0. };
     let button = div()
-        .id("back")
+        .id(id)
         .size(px(28.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
         .occlude()
-        .opacity(if enabled { fades.dim("back") } else { 0.35 })
+        .opacity(if enabled { fades.dim(id) } else { 0.35 })
         .when(enabled, |el| {
             el.cursor_pointer()
-                .on_hover(fades.hover("back"))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx)))
+                .on_hover(fades.hover(id))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if back {
+                        this.back(cx)
+                    } else {
+                        this.go_forward(cx)
+                    }
+                }))
         });
-    let glyph =
-        icon("icons/back.svg", 16.).text_color(theme::mix(theme::fg_2(), theme::fg(), hover));
+    let glyph = icon(path, 16.).text_color(theme::mix(theme::fg_2(), theme::fg(), hover));
     if enabled {
-        fades
-            .pressable(button, "back")
-            .child(glyph)
-            .into_any_element()
+        fades.pressable(button, id).child(glyph).into_any_element()
     } else {
         button.child(glyph).into_any_element()
     }

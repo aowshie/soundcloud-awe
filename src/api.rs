@@ -15,6 +15,7 @@ const API: &str = "https://api-v2.soundcloud.com";
 const LIBRARY_PAGES: usize = 5;
 const GRAPH: &str = "https://graph.soundcloud.com/graphql";
 const ASSETS: &str = "https://a-v2.sndcdn.com/assets/";
+const FOLLOWING_PAGES: usize = 25;
 const PAGE_LIMIT: u64 = 2 * 1024 * 1024;
 const SCRIPT_LIMIT: u64 = 8 * 1024 * 1024;
 const MEDIA_LIMIT: u64 = 16 * 1024 * 1024;
@@ -67,7 +68,7 @@ pub enum ApiError {
     NoClientId,
 }
 
-#[derive(Clone, serde::Serialize, Deserialize)]
+#[derive(Clone, Default, serde::Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub track_id: Option<u64>,
@@ -274,7 +275,7 @@ pub struct Notification {
     pub created: String,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SearchKind {
     Tracks,
     People,
@@ -288,6 +289,7 @@ pub struct Found {
     pub albums: Vec<Item>,
     pub playlists: Vec<Item>,
     pub totals: [Option<u64>; 4],
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -342,6 +344,9 @@ pub struct Library {
     pub feed: Vec<Item>,
     pub user_id: Option<u64>,
     pub liked: HashSet<u64>,
+    /// Where the feed continues.
+    #[serde(skip)]
+    pub feed_next: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -708,10 +713,10 @@ impl Session {
         Some(mac)
     }
 
-    pub fn library(&self) -> Result<Library, ApiError> {
+    pub fn library(&self, old: &Library) -> Result<Library, ApiError> {
         let mut library = self.home()?;
         library.shelves = self.selections();
-        self.complete_library(&mut library);
+        self.complete_library(&mut library, old);
         Ok(library)
     }
     pub fn home(&self) -> Result<Library, ApiError> {
@@ -723,12 +728,24 @@ impl Session {
             ..Library::default()
         })
     }
-    pub fn complete_library(&self, library: &mut Library) {
+    /// Fills in the rest of the library. A part that fails to load keeps what `old` had, so one
+    /// bad request does not wipe the likes or the feed.
+    pub fn complete_library(&self, library: &mut Library, old: &Library) {
         if let Some(id) = library.user_id {
+            let blank = Library::default();
+            let old = if old.user_id == Some(id) { old } else { &blank };
+            let kept = |id: &str| {
+                old.shelves
+                    .iter()
+                    .find(|shelf| shelf.id == id)
+                    .map(|shelf| shelf.items.clone())
+                    .unwrap_or_default()
+            };
             std::thread::scope(|scope| {
-                let feed = scope.spawn(|| self.wrapped("/stream?limit=40"));
-                let liked = scope.spawn(|| self.liked_ids().unwrap_or_default());
-                let recent = scope.spawn(|| self.wrapped("/me/play-history/tracks?limit=24"));
+                let feed = scope.spawn(|| self.feed_page(None).ok());
+                let liked = scope.spawn(|| self.liked_ids().ok());
+                let recent = scope.spawn(|| self.try_wrapped("/me/play-history/tracks?limit=24"));
+                let followings = scope.spawn(|| self.following_ids(id).ok());
                 let at = usize::from(
                     library
                         .shelves
@@ -740,29 +757,59 @@ impl Session {
                     shelf(
                         "recent",
                         "Recently played",
-                        recent.join().unwrap_or_default(),
+                        recent
+                            .join()
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| kept("recent")),
                     ),
                 );
                 library.shelves.push(shelf(
                     "likes",
                     "Your likes",
-                    self.wrapped(&format!("/users/{id}/track_likes?limit=24")),
+                    self.try_wrapped(&format!("/users/{id}/track_likes?limit=24"))
+                        .unwrap_or_else(|| kept("likes")),
                 ));
-                library.feed = feed.join().unwrap_or_default();
-                library.liked = liked.join().unwrap_or_default();
-                library.followings = self
-                    .get::<Page<RawProfile>>(&format!("/users/{id}/followings?limit=200"))
-                    .map(|page| {
-                        page.collection
-                            .into_iter()
-                            .filter_map(|raw| raw.id)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                (library.feed, library.feed_next) = feed
+                    .join()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| (old.feed.clone(), old.feed_next.clone()));
+                library.liked = liked
+                    .join()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| old.liked.clone());
+                library.followings = followings
+                    .join()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| old.followings.clone());
                 library.suggested = self.suggested(0);
             });
         }
         library.shelves.retain(|shelf| !shelf.items.is_empty());
+    }
+
+    /// Everyone the user follows, so the Follow buttons are right past the first page too.
+    fn following_ids(&self, user_id: u64) -> Result<HashSet<u64>, ApiError> {
+        let mut found = HashSet::new();
+        let mut offset: Option<String> = None;
+        for _ in 0..FOLLOWING_PAGES {
+            let mut path = format!("/users/{user_id}/followings?limit=200&linked_partitioning=1");
+            if let Some(offset) = &offset {
+                path.push_str("&offset=");
+                path.push_str(offset);
+            }
+            let page: Page<RawProfile> = self.get(&path)?;
+            let before = found.len();
+            found.extend(page.collection.into_iter().filter_map(|raw| raw.id));
+            offset = continuation(page.next_href.as_deref(), offset.as_deref());
+            if offset.is_none() || found.len() == before {
+                break;
+            }
+        }
+        Ok(found)
     }
 
     pub fn liked_ids(&self) -> Result<HashSet<u64>, ApiError> {
@@ -1090,13 +1137,23 @@ impl Session {
             .map(|page| page.collection.into_iter().filter_map(profile).collect())
     }
 
-    pub fn search_section(&self, query: &str, kind: SearchKind) -> Result<Found, ApiError> {
-        let query = encode(query);
+    pub fn search_section(
+        &self,
+        query: &str,
+        kind: SearchKind,
+        offset: Option<&str>,
+    ) -> Result<Found, ApiError> {
+        let mut query = format!("{}&linked_partitioning=1", encode(query));
+        if let Some(offset) = offset.filter(|offset| valid_offset(offset)) {
+            query.push_str("&offset=");
+            query.push_str(offset);
+        }
         let mut out = Found::default();
         let (path, index, dest) = match kind {
             SearchKind::People => {
                 let page =
-                    self.get::<Page<RawProfile>>(&format!("/search/users?q={query}&limit=12"))?;
+                    self.get::<Page<RawProfile>>(&format!("/search/users?q={query}&limit=24"))?;
+                out.next = continuation(page.next_href.as_deref(), offset);
                 out.people = page.collection.into_iter().filter_map(profile).collect();
                 out.totals[0] = page.total_results.or(Some(out.people.len() as u64));
                 return Ok(out);
@@ -1106,6 +1163,7 @@ impl Session {
             SearchKind::Playlists => ("playlists_without_albums", 3, &mut out.playlists),
         };
         let page = self.get::<Page<RawItem>>(&format!("/search/{path}?q={query}&limit=24"))?;
+        out.next = continuation(page.next_href.as_deref(), offset);
         *dest = page.collection.into_iter().filter_map(item).collect();
         out.totals[index] = page.total_results.or(Some(dest.len() as u64));
         Ok(out)
@@ -1161,7 +1219,7 @@ impl Session {
         kind: PeopleKind,
         id: u64,
         offset: Option<&str>,
-    ) -> (Vec<Profile>, Option<String>) {
+    ) -> Result<(Vec<Profile>, Option<String>), ApiError> {
         let mut path = match kind {
             PeopleKind::Followers => format!("/users/{id}/followers"),
             PeopleKind::Following => format!("/users/{id}/followings"),
@@ -1172,15 +1230,13 @@ impl Session {
             path.push_str("&offset=");
             path.push_str(offset);
         }
-        self.get::<Page<RawProfile>>(&path)
-            .map(|page| {
-                let next = next_offset(page.next_href.as_deref());
-                (
-                    page.collection.into_iter().filter_map(profile).collect(),
-                    next,
-                )
-            })
-            .unwrap_or_default()
+        self.get::<Page<RawProfile>>(&path).map(|page| {
+            let next = continuation(page.next_href.as_deref(), offset);
+            (
+                page.collection.into_iter().filter_map(profile).collect(),
+                next,
+            )
+        })
     }
 
     fn people(&self, path: &str) -> Vec<Profile> {
@@ -1789,10 +1845,6 @@ impl Session {
                 Some(Shelf { id, title, items })
             })
             .collect()
-    }
-
-    fn wrapped(&self, path: &str) -> Vec<Item> {
-        self.try_wrapped(path).unwrap_or_default()
     }
 
     fn try_wrapped(&self, path: &str) -> Option<Vec<Item>> {
@@ -2458,6 +2510,34 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn lists_go_on_past_the_first_page() {
+        let session = Session::new(None);
+        for kind in [
+            SearchKind::Tracks,
+            SearchKind::People,
+            SearchKind::Albums,
+            SearchKind::Playlists,
+        ] {
+            let ids = |found: &Found| -> HashSet<String> {
+                let items = found.tracks.iter().chain(&found.albums);
+                items
+                    .chain(&found.playlists)
+                    .map(|item| item.id.clone())
+                    .chain(found.people.iter().map(|person| person.id.to_string()))
+                    .collect()
+            };
+            let first = session.search_section("ambient", kind, None).unwrap();
+            let second = session
+                .search_section("ambient", kind, first.next.as_deref())
+                .unwrap();
+            assert!(first.next.is_some() && first.next != second.next);
+            assert!(ids(&second).difference(&ids(&first)).count() > 10);
+        }
+        assert!(session.following_ids(193).unwrap().len() > 200);
+    }
+
+    #[test]
+    #[ignore]
     fn completions_load() {
         for text in ["aow", "кино", "a & b"] {
             let found = Session::new(None).search_suggestions(text).unwrap();
@@ -2541,7 +2621,7 @@ mod tests {
     #[test]
     #[ignore]
     fn anonymous_home_loads() {
-        let library = Session::new(None).library().unwrap();
+        let library = Session::new(None).library(&Library::default()).unwrap();
         for shelf in &library.shelves {
             println!(
                 "{} | {} items | first: {:?}",
@@ -2560,7 +2640,9 @@ mod tests {
     #[ignore]
     fn signed_in_home_loads() {
         let token = crate::token::load().expect("requires a saved SoundCloud session");
-        let library = Session::new(Some(token)).library().unwrap();
+        let library = Session::new(Some(token))
+            .library(&Library::default())
+            .unwrap();
         let account = library.account.expect("missing verified profile");
         assert_eq!(Some(account.id), library.user_id);
     }
@@ -2650,7 +2732,9 @@ https://cf-hls-media.sndcdn.com/media/0/31762/x.128.mp3?x=1
     #[test]
     #[ignore]
     fn feed_waveforms() {
-        let library = Session::new(crate::token::load()).library().unwrap();
+        let library = Session::new(crate::token::load())
+            .library(&Library::default())
+            .unwrap();
         for item in library.feed.iter().take(3) {
             let wave = item.waveform.as_deref().and_then(waveform);
             println!(
@@ -2666,7 +2750,7 @@ https://cf-hls-media.sndcdn.com/media/0/31762/x.128.mp3?x=1
     #[ignore]
     fn detail_endpoints() {
         let session = Session::new(crate::token::load());
-        let library = session.library().unwrap();
+        let library = session.library(&Library::default()).unwrap();
         let item = library
             .feed
             .iter()
@@ -2689,7 +2773,7 @@ https://cf-hls-media.sndcdn.com/media/0/31762/x.128.mp3?x=1
         println!("profile followers={:?}", profile.followers);
         println!("user tracks {}", session.user_tab(user, Tab::Tracks).len());
         let found = session
-            .search_section("lofi beats", SearchKind::Tracks)
+            .search_section("lofi beats", SearchKind::Tracks, None)
             .unwrap();
         println!(
             "search people={} tracks={} albums={} playlists={} totals={:?}",
@@ -2705,7 +2789,7 @@ https://cf-hls-media.sndcdn.com/media/0/31762/x.128.mp3?x=1
     #[ignore]
     fn playlist_and_people() {
         let session = Session::new(crate::token::load());
-        let library = session.library().unwrap();
+        let library = session.library(&Library::default()).unwrap();
         println!(
             "suggested {} followings {}",
             library.suggested.len(),
@@ -2760,11 +2844,18 @@ https://cf-hls-media.sndcdn.com/media/0/31762/x.128.mp3?x=1
     #[ignore]
     fn related_artists_load() {
         let session = Session::new(crate::token::load());
-        let me = session.library().unwrap().user_id.unwrap();
+        let me = session
+            .library(&Library::default())
+            .unwrap()
+            .user_id
+            .unwrap();
         println!("me related={}", session.fans_also_like(me, 12).len());
-        let (first, next) = session.people_page(PeopleKind::Followers, 1102200601, None);
-        let (second, last) =
-            session.people_page(PeopleKind::Followers, 1102200601, next.as_deref());
+        let (first, next) = session
+            .people_page(PeopleKind::Followers, 1102200601, None)
+            .unwrap();
+        let (second, last) = session
+            .people_page(PeopleKind::Followers, 1102200601, next.as_deref())
+            .unwrap();
         println!(
             "followers pages {} {} more={} overlap={}",
             first.len(),
