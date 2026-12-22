@@ -31,7 +31,8 @@ const POLL_TIMER: usize = 1;
 const POLL_MS: u32 = 300;
 const MESSAGE_MAX: usize = 8192;
 const WM_EVAL: u32 = WM_APP + 1;
-const LEAN_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess --autoplay-policy=no-user-gesture-required --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-site-isolation-trials --renderer-process-limit=1 --disable-background-networking --disable-extensions --js-flags=--lite-mode --enable-low-end-device-mode";
+// The app has media controls of its own, so the page must not add a second set.
+const LEAN_ARGS: &str = "--disable-features=HardwareMediaKeyHandling,msWebOOUI,msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess --autoplay-policy=no-user-gesture-required --in-process-gpu --disable-gpu --disable-gpu-compositing --disable-site-isolation-trials --renderer-process-limit=1 --disable-background-networking --disable-extensions --js-flags=--lite-mode --enable-low-end-device-mode";
 
 type Scripts = Arc<Mutex<Vec<String>>>;
 

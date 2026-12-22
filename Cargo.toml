@@ -1,6 +1,6 @@
 [package]
 name = "soundcloud"
-version = "2.6.0"
+version = "2.6.1"
 edition = "2024"
 
 [dependencies]
@@ -29,7 +29,7 @@ resvg = { version = "0.49", default-features = false }
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+windows = { version = "0.62", features = ["Foundation", "Media", "Storage_Streams", "Win32_System_WinRT", "Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Text needs font-kit; runtime shaders let the Command Line Tools build without full Xcode.

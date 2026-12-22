@@ -9,6 +9,7 @@ mod http;
 mod i18n;
 mod lottie;
 mod lyrics;
+mod media;
 mod native;
 mod settings;
 mod storage;

@@ -434,6 +434,7 @@ pub struct Root {
     hwnd: Option<isize>,
     tray: Option<crate::tray::Tray>,
     taskbar: Option<crate::taskbar::Taskbar>,
+    media: Option<crate::media::Media>,
     focus: gpui::FocusHandle,
     discord: crate::discord::Discord,
     notifications: Vec<api::Notification>,
@@ -675,6 +676,7 @@ impl Root {
             hwnd: crate::native::hwnd(window),
             tray: None,
             taskbar: crate::native::hwnd(window).and_then(crate::taskbar::Taskbar::new),
+            media: crate::native::hwnd(window).and_then(crate::media::Media::new),
             discord: crate::discord::Discord::new(),
             notifications: Vec::new(),
             notices_loading: false,
@@ -3500,6 +3502,48 @@ impl Root {
                 crate::taskbar::Button::Toggle => self.toggle(cx),
                 crate::taskbar::Button::Next => self.next(cx),
             }
+        }
+    }
+
+    /// Runs what the media keys asked for and keeps the system's media card up to date.
+    fn poll_media(&mut self, cx: &mut Context<Self>) {
+        use crate::media::Command;
+        let Some(media) = self.media.as_ref() else {
+            return;
+        };
+        for command in media.commands() {
+            match command {
+                Command::Play if !self.status.playing => self.toggle(cx),
+                Command::Pause if self.status.playing => self.toggle(cx),
+                Command::Play | Command::Pause => {}
+                Command::Next => self.next(cx),
+                Command::Previous => self.previous(cx),
+                Command::Seek(ms) if self.status.duration_ms > 0 => {
+                    let ratio = ms as f32 / self.status.duration_ms as f32;
+                    self.seek(ratio.clamp(0., 1.), cx)
+                }
+                Command::Seek(_) => {}
+            }
+        }
+        let starting = self.starting();
+        let now = self
+            .now
+            .as_ref()
+            .and_then(|now| now.queue.get(now.index))
+            .map(|track| crate::media::Playing {
+                title: track.title.clone(),
+                artist: track.subtitle.clone(),
+                artwork: track.artwork.clone(),
+                playing: self.status.playing || starting,
+                position_ms: if starting { 0 } else { self.status.position_ms },
+                duration_ms: if self.status.duration_ms > 0 && !starting {
+                    self.status.duration_ms
+                } else {
+                    track.duration_ms
+                },
+            });
+        if let Some(media) = self.media.as_mut() {
+            media.sync(now);
         }
     }
 

@@ -597,6 +597,7 @@ impl Root {
                 let alive = this.update(cx, |this, cx| {
                     this.poll_tray(cx);
                     this.poll_taskbar(cx);
+                    this.poll_media(cx);
                     // Also loads lyrics for the Discord status while the window is hidden.
                     this.lyrics_tick(cx);
                     this.sync_discord();
