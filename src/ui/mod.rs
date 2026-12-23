@@ -3804,6 +3804,8 @@ impl Root {
                 Command::Play if !self.status.playing => self.toggle(cx),
                 Command::Pause if self.status.playing => self.toggle(cx),
                 Command::Play | Command::Pause => {}
+                #[cfg(target_os = "macos")]
+                Command::Toggle => self.toggle(cx),
                 Command::Next => self.next(cx),
                 Command::Previous => self.previous(cx),
                 Command::Seek(ms) if self.status.duration_ms > 0 => {
@@ -3831,7 +3833,27 @@ impl Root {
                 },
             });
         if let Some(media) = self.media.as_mut() {
+            #[cfg(target_os = "windows")]
             media.sync(now);
+            #[cfg(target_os = "macos")]
+            {
+                let now = now.map(|mut item| {
+                    item.playing = self.status.playing && !self.status.buffering && !starting;
+                    if self.settings.general.streamer_mode {
+                        item.hide_track();
+                    }
+                    item
+                });
+                let cover = now
+                    .as_ref()
+                    .and_then(|item| item.artwork.as_ref())
+                    .and_then(|url| {
+                        self.heroes
+                            .get(url)
+                            .or_else(|| self.images.get(url).map(|thumbs| &thumbs.large))
+                    });
+                media.sync(now, cover.map(AsRef::as_ref));
+            }
         }
     }
 

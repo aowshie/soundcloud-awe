@@ -22,7 +22,7 @@ Download the latest release from the [Releases](../../releases) page.
 - **Covers and text**: click a cover to see it larger, right-click to copy or save it at full size. Titles, descriptions, comments and names can be selected and copied
 - **Streamer mode**: hides the window from screen sharing and recordings
 - **Light or dark theme**, macOS-style or Windows window buttons, four app icons
-- **Media keys** on Windows: play, pause, next and previous, with the track, cover and progress in the volume flyout and on the lock screen
+- **Media keys** for play, pause, next and previous. See the track, cover and progress in macOS Now Playing or the Windows volume flyout and lock screen
 - **Tray**: close to tray and start minimized
 - **Automatic updates**: signed releases, announced by the update button in the title bar
 - **English and Russian** interface
