@@ -3992,7 +3992,7 @@ impl Root {
             _ => return (0., 0.),
         };
         let titlebar = &self.settings.titlebar;
-        let mac = titlebar.window_buttons == crate::settings::Buttons::Macos;
+        let mac = titlebar.mac_buttons();
         let left = titlebar.buttons_side == crate::settings::Side::Left;
         let traffic = 14. * 3. + 9. * 2. + 10. + theme::EDGE;
         let (before, nav) = match (left, mac) {
@@ -4369,7 +4369,7 @@ impl Render for Root {
                     el
                 },
             )
-            .children(player::render(self, cx))
+            .children(player::render(self, window, cx))
             .children(equalizer::render(self, cx))
             .children(up_next::render(self, cx))
             .when(panel > 0.01, |el| {

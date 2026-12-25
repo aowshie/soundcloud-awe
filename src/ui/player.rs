@@ -1,6 +1,6 @@
 use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels,
-    SharedString, canvas, div, prelude::*, px, svg,
+    SharedString, Window, canvas, div, prelude::*, px, svg,
 };
 
 use super::fade::{FOLLOW, Fades, GLIDE, GROW, SETTLE};
@@ -15,7 +15,8 @@ const PRESS_SHRINK: f32 = 0.14;
 const LARGE: f32 = 24.;
 const SMALL: f32 = 16.;
 const HEART: f32 = 18.;
-const INFO: f32 = 160.;
+/// The widest the title and artist get, in a small window and in a roomy one.
+const INFO: (f32, f32) = (160., 240.);
 const ART_RADIUS: f32 = 8.;
 const INSET: f32 = 12.;
 const ART: f32 = HEIGHT - 2. * INSET;
@@ -24,7 +25,27 @@ const PROGRESS_PRESS: &str = "progress-press";
 const PROGRESS_SHOWN: &str = "progress-shown";
 pub const CONTROL: f32 = 36.;
 
-pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
+/// How wide `text` is on one line, set the way the title and artist are.
+fn text_width(text: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
+    let mut font = gpui::font(theme::FONT);
+    font.weight = weight;
+    let text = text.replace(['\n', '\r'], " ");
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.into(), px(size), &[run], None);
+    // Rounded up with a pixel to spare, or the text would be cut with an ellipsis.
+    f32::from(line.width()).ceil() + 1.
+}
+
+pub fn render(root: &Root, window: &Window, cx: &mut Context<Root>) -> Option<AnyElement> {
     let now = root.now.as_ref()?;
     let item = now.queue.get(now.index)?;
     root.fades
@@ -62,9 +83,20 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         item.subtitle.clone()
     };
 
+    // The link is in the track's menu too, so a small window gives its place to the timeline.
+    let roomy = root.viewport >= super::SIDE_MIN;
+    let info_width = text_width(&subtitle, 13., FontWeight::MEDIUM, window)
+        .max(text_width(&item.title, 14., FontWeight::SEMIBOLD, window))
+        .min(if roomy { INFO.1 } else { INFO.0 });
+    root.fades.glide(
+        "player-info",
+        info_width,
+        std::time::Duration::from_millis(280),
+        info_width,
+    );
     let info = div()
         .flex_none()
-        .w(px(INFO))
+        .w(px(info_width))
         .flex()
         .flex_col()
         .child(super::feed::link_text(
@@ -169,6 +201,7 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
         )
         .child(div().flex_none().child(duration(total)));
 
+    let buttons = &root.settings.dock_buttons;
     let small = |id, path, on| control(id, path, SMALL, on, &root.fades);
     let controls = div()
         .flex_none()
@@ -200,38 +233,43 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
             control("next", "icons/forward.svg", LARGE, None, &root.fades)
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next(cx))),
         )
-        .child(
-            div()
-                .relative()
-                .child(
-                    small(
-                        "shuffle",
-                        "icons/shuffle.svg",
-                        root.shuffle.then(theme::accent),
+        .when(buttons.shuffle, |el| {
+            el.child(
+                div()
+                    .relative()
+                    .child(
+                        small(
+                            "shuffle",
+                            "icons/shuffle.svg",
+                            root.shuffle.then(theme::accent),
+                        )
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_shuffle(cx)),
+                        ),
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_shuffle(cx))),
-                )
-                .child(dot("shuffle-dot", root.shuffle, &root.fades)),
-        )
-        .child(
-            div()
-                .relative()
-                .child(
-                    small(
-                        "repeat",
-                        "icons/repeat.svg",
-                        (root.repeat != Repeat::Off).then(theme::accent),
+                    .child(dot("shuffle-dot", root.shuffle, &root.fades)),
+            )
+        })
+        .when(buttons.repeat, |el| {
+            el.child(
+                div()
+                    .relative()
+                    .child(
+                        small(
+                            "repeat",
+                            "icons/repeat.svg",
+                            (root.repeat != Repeat::Off).then(theme::accent),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cycle_repeat(cx))),
                     )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cycle_repeat(cx))),
-                )
-                .child(dot("repeat-dot", root.repeat != Repeat::Off, &root.fades))
-                .when(root.repeat == Repeat::One, |el| el.child(badge())),
-        );
+                    .child(dot("repeat-dot", root.repeat != Repeat::Off, &root.fades))
+                    .when(root.repeat == Repeat::One, |el| el.child(badge())),
+            )
+        });
 
     let liked = root.liked();
-    // The link is in the track's menu too, so a small window gives its place to the timeline.
-    let roomy = root.viewport >= super::SIDE_MIN;
     let track = div()
+        .relative()
         .flex_none()
         .flex()
         .items_center()
@@ -253,19 +291,28 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                     ART_RADIUS,
                 )),
         )
-        .child(info)
-        .child(super::menu::more_button(
-            "player-more",
-            CONTROL,
-            HEART,
-            item,
-            root,
-            cx,
-        ))
+        .child(
+            // Slides to its new width while the text itself is laid out at the final one.
+            div()
+                .flex_none()
+                .w(px(root.fades.value_or("player-info", info_width)))
+                .overflow_hidden()
+                .child(info),
+        )
+        .when(buttons.more, |el| {
+            el.child(super::menu::more_button(
+                "player-more",
+                CONTROL,
+                HEART,
+                item,
+                root,
+                cx,
+            ))
+        })
         .children(
             item.track_id
                 .zip(item.permalink.clone())
-                .filter(|_| roomy)
+                .filter(|_| roomy && buttons.link)
                 .map(|(id, link)| {
                     link_button(
                         "player-copy",
@@ -279,62 +326,84 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                     ))
                 }),
         )
-        .child({
-            let store = root.eq_view.button.clone();
-            let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .inset_0();
-            control(
-                "equalizer",
-                "icons/equalizer.svg",
-                HEART,
-                super::equalizer::button_icon(root),
-                &root.fades,
-            )
-            .relative()
-            .child(probe)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_equalizer(cx)))
+        .when(buttons.equalizer, |el| {
+            el.child({
+                let store = root.eq_view.button.clone();
+                let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0();
+                control(
+                    "equalizer",
+                    "icons/equalizer.svg",
+                    HEART,
+                    super::equalizer::button_icon(root),
+                    &root.fades,
+                )
+                .relative()
+                .child(probe)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_equalizer(cx)))
+            })
         })
-        .child(
-            control(
-                "lyrics",
-                "icons/lyrics.svg",
-                HEART,
-                root.lyrics_open.then(theme::accent),
-                &root.fades,
+        .when(buttons.lyrics, |el| {
+            el.child(
+                control(
+                    "lyrics",
+                    "icons/lyrics.svg",
+                    HEART,
+                    root.lyrics_open.then(theme::accent),
+                    &root.fades,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_lyrics(cx))),
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_lyrics(cx))),
-        )
-        .child({
+        })
+        .when(buttons.queue, |el| {
+            el.child({
+                let store = root.queue_view.button.clone();
+                let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0();
+                control(
+                    "queue",
+                    "icons/queue.svg",
+                    HEART,
+                    root.queue_view.open.then(theme::accent),
+                    &root.fades,
+                )
+                .relative()
+                .child(probe)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_up_next(cx)))
+            })
+        })
+        .when(!buttons.queue, |el| {
+            // The queue still opens from the keyboard, above the dock's right end.
             let store = root.queue_view.button.clone();
-            let probe = gpui::canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
-                .absolute()
-                .inset_0();
-            control(
-                "queue",
-                "icons/queue.svg",
-                HEART,
-                root.queue_view.open.then(theme::accent),
-                &root.fades,
+            el.child(
+                canvas(move |bounds, _, _| store.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top(px((ART - CONTROL) / 2.))
+                    .right_0()
+                    .w_0()
+                    .h(px(CONTROL)),
             )
-            .relative()
-            .child(probe)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_up_next(cx)))
         })
-        .child(
-            control(
-                "like",
-                if liked {
-                    "icons/heart_fill.svg"
-                } else {
-                    "icons/heart.svg"
-                },
-                HEART,
-                liked.then(theme::icon_hover),
-                &root.fades,
+        .when(buttons.like, |el| {
+            el.child(
+                control(
+                    "like",
+                    if liked {
+                        "icons/heart_fill.svg"
+                    } else {
+                        "icons/heart.svg"
+                    },
+                    HEART,
+                    liked.then(theme::icon_hover),
+                    &root.fades,
+                )
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_like(window, cx)),
+                ),
             )
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_like(window, cx))),
-        );
+        });
     let track = super::menu::context(track.id("player-track"), item, cx);
 
     let pill = div()
@@ -381,7 +450,9 @@ pub fn render(root: &Root, cx: &mut Context<Root>) -> Option<AnyElement> {
                 .gap(px(16.))
                 .child(controls)
                 .child(timeline)
-                .child(super::volume::render(root, cx))
+                .when(buttons.volume, |el| {
+                    el.child(super::volume::render(root, cx))
+                })
                 .child(track),
         );
 

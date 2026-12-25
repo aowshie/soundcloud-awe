@@ -25,13 +25,7 @@ pub fn render(
     let room = if left { 12. } else { 96. };
     let split = root.bar_split();
     let account = account(account_state, room, root, split, cx);
-    let controls = window_controls(
-        window,
-        fades,
-        cfg!(target_os = "macos")
-            || root.settings.titlebar.window_buttons == crate::settings::Buttons::Macos,
-        left,
-    );
+    let controls = window_controls(window, fades, root.settings.titlebar.mac_buttons(), left);
     let (before, after) = if left {
         (Some(controls), None)
     } else {

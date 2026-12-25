@@ -54,6 +54,7 @@ For a public update, raise the version in `Cargo.toml`, push the tag `v<version>
 ## 📖 Usage
 
 - **Settings**: open the panel from the title bar. Press `Esc` to close it.
+- **Dock**: hide the buttons you don't need in Settings → Dock.
 - **Updates**: when a new version is out, a circled down arrow with a yellow dot appears in the title bar. Click it to install. You can turn off the startup check or check manually in Settings.
 - **Lyrics**: the speech-bubble button in the player opens them. Scroll to look around; following resumes after a few seconds.
 - **Equalizer**: the sliders button in the player. Drag a band, or double-click it to reset it.

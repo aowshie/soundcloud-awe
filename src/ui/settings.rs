@@ -27,6 +27,8 @@ pub enum Screen {
     Main,
     Discord,
     AppIcon,
+    TopBar,
+    Dock,
 }
 
 fn tr(en: &'static str, ru_text: &'static str) -> &'static str {
@@ -166,15 +168,6 @@ fn name(text: &'static str) -> impl IntoElement {
         .line_height(px(20.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
-}
-
-/// The first title bar row picks Windows-style window buttons, which rely on Win32 hit-testing
-/// and Segoe glyphs, so macOS leaves it out and always shows its own.
-fn platform_titlebar_rows(mut rows: Vec<AnyElement>) -> Vec<AnyElement> {
-    if cfg!(target_os = "macos") {
-        rows.remove(0);
-    }
-    rows
 }
 
 fn row(icon: &'static str, title: &'static str, control: AnyElement) -> AnyElement {
@@ -559,10 +552,7 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             ),
             row(
                 "icons/set_refresh.svg",
-                tr(
-                    "Check for updates on startup",
-                    "Проверять обновления при запуске",
-                ),
+                tr("Check for updates", "Проверять обновления"),
                 toggle(
                     "set-upd",
                     s.general.check_updates_on_startup,
@@ -576,6 +566,113 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         root,
         cx,
     );
+    let appearance = section(
+        Some(tr("Appearance", "Оформление")),
+        true,
+        vec![
+            row(
+                "icons/set_theme.svg",
+                tr("Theme", "Тема"),
+                choice(
+                    "set-theme",
+                    &[
+                        (Theme::Light, tr("Light", "Светлая")),
+                        (Theme::Dark, tr("Dark", "Тёмная")),
+                    ],
+                    s.theme,
+                    root,
+                    cx,
+                    |s, v| s.theme = v,
+                ),
+            ),
+            nav_row(
+                "set-icon",
+                (
+                    "icons/set_app_icon.svg",
+                    tr("App icon", "Иконка приложения"),
+                ),
+                icon_image(s.app_icon, ICON_SMALL, root).into_any_element(),
+                Screen::AppIcon,
+                root,
+                cx,
+            ),
+            row(
+                "icons/search.svg",
+                tr("Zoom", "Масштаб"),
+                zoom_control(root, cx),
+            ),
+            row_note(
+                "icons/set_blur.svg",
+                tr("Blur", "Размытие"),
+                tr(
+                    "Turn off to ease the GPU load",
+                    "Без него меньше нагрузка на GPU",
+                ),
+                toggle("set-blur", s.general.blur, root, cx, |s, v| {
+                    s.general.blur = v
+                }),
+            ),
+        ],
+        None,
+        root,
+        cx,
+    );
+    let mut layout_rows = vec![row(
+        "icons/grid.svg",
+        tr("Content width", "Ширина контента"),
+        choice(
+            "set-content",
+            &[
+                (Content::Full, tr("Full", "Полная")),
+                (Content::Limited, tr("Limited", "Своя")),
+            ],
+            s.content,
+            root,
+            cx,
+            |s, v| s.content = v,
+        ),
+    )];
+    if s.content == Content::Limited {
+        layout_rows.push(row(
+            "icons/set_side.svg",
+            tr("Width, px", "Ширина, px"),
+            super::field::field("set-content-width", &root.width_input, None, root, cx)
+                .w(px(96.))
+                .h(px(32.))
+                .into_any_element(),
+        ));
+        layout_rows.push(row(
+            "icons/set_buttons.svg",
+            tr("Align top bar to content", "Верхняя панель по контенту"),
+            toggle("set-content-bar", s.content_bar, root, cx, |s, v| {
+                s.content_bar = v
+            }),
+        ));
+    }
+    layout_rows.push(nav_row(
+        "set-top-bar",
+        ("icons/set_buttons.svg", tr("Top bar", "Верхняя панель")),
+        div().into_any_element(),
+        Screen::TopBar,
+        root,
+        cx,
+    ));
+    layout_rows.push(nav_row(
+        "set-dock-screen",
+        ("icons/set_dock.svg", tr("Dock", "Док")),
+        div().into_any_element(),
+        Screen::Dock,
+        root,
+        cx,
+    ));
+    let layout = section(
+        Some(tr("Layout", "Интерфейс")),
+        true,
+        layout_rows,
+        None,
+        root,
+        cx,
+    );
     let webview = crate::web::available();
     let drm = toggle(
         "set-drm",
@@ -584,257 +681,49 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         cx,
         |s, v| s.general.support_drm = v,
     );
-    let playback = section(
-        Some(tr("Playback", "Воспроизведение")),
+    let more = section(
+        Some(tr("Extras", "Дополнительно")),
         true,
-        vec![row_note(
-            "icons/set_drm.svg",
-            tr("Support DRM", "Поддержка DRM"),
-            if webview {
-                tr("Requires WebView2", "Требуется WebView2")
-            } else {
-                tr("WebView2 is not installed", "WebView2 не установлен")
-            },
-            if webview { drm } else { locked(drm) },
-        )],
-        Some(tr(
-            "Protected tracks play through the official SoundCloud player. It uses about 150 MB of memory while such a track is playing.",
-            "Защищённые треки играют через официальный плеер SoundCloud. Пока такой трек играет, он занимает около 150 МБ памяти.",
-        )),
-        root,
-        cx,
-    );
-    let mut appearance_rows = vec![
-        nav_row(
-            "set-icon",
-            (
-                "icons/set_app_icon.svg",
-                tr("App icon", "Иконка приложения"),
-            ),
-            icon_image(s.app_icon, ICON_SMALL, root).into_any_element(),
-            Screen::AppIcon,
-            root,
-            cx,
-        ),
-        row(
-            "icons/set_theme.svg",
-            tr("Theme", "Тема"),
-            choice(
-                "set-theme",
-                &[
-                    (Theme::Light, tr("Light", "Светлая")),
-                    (Theme::Dark, tr("Dark", "Тёмная")),
-                ],
-                s.theme,
-                root,
-                cx,
-                |s, v| s.theme = v,
-            ),
-        ),
-        row(
-            "icons/set_blur.svg",
-            tr("Blur", "Размытие"),
-            toggle("set-blur", s.general.blur, root, cx, |s, v| {
-                s.general.blur = v
-            }),
-        ),
-        row(
-            "icons/search.svg",
-            tr("Zoom", "Масштаб"),
-            zoom_control(root, cx),
-        ),
-        row(
-            "icons/grid.svg",
-            tr("Content width", "Ширина контента"),
-            choice(
-                "set-content",
-                &[
-                    (Content::Full, tr("Full", "Во всю ширину")),
-                    (Content::Limited, tr("Limited", "Ограничить")),
-                ],
-                s.content,
-                root,
-                cx,
-                |s, v| s.content = v,
-            ),
-        ),
-        row(
-            "icons/set_dock.svg",
-            tr("Dock width", "Ширина дока"),
-            choice(
-                "set-dock",
-                &[
-                    (Dock::Normal, tr("Normal", "Обычный")),
-                    (Dock::Wide, tr("Wide", "Широкий")),
-                ],
-                s.dock,
-                root,
-                cx,
-                |s, v| s.dock = v,
-            ),
-        ),
-        row(
-            "icons/speaker_body.svg",
-            tr("Vertical volume", "Вертикальная громкость"),
-            toggle(
-                "set-volume-vertical",
-                s.volume_vertical,
-                root,
-                cx,
-                |s, v| s.volume_vertical = v,
-            ),
-        ),
-    ];
-    if s.content == Content::Limited {
-        appearance_rows.insert(
-            5,
-            row(
-                "icons/set_buttons.svg",
-                tr(
-                    "Align top bar to content",
-                    "Верхняя панель по ширине контента",
-                ),
-                toggle("set-content-bar", s.content_bar, root, cx, |s, v| {
-                    s.content_bar = v
-                }),
-            ),
-        );
-        appearance_rows.insert(
-            5,
-            row(
-                "icons/set_side.svg",
-                tr("Width, px", "Ширина, px"),
-                super::field::field("set-content-width", &root.width_input, None, root, cx)
-                    .w(px(96.))
-                    .h(px(32.))
+        vec![
+            nav_row(
+                "set-discord",
+                ("icons/set_discord.svg", "Discord"),
+                div()
+                    .child(if s.discord.enabled {
+                        tr("On", "Вкл.")
+                    } else {
+                        tr("Off", "Выкл.")
+                    })
                     .into_any_element(),
+                Screen::Discord,
+                root,
+                cx,
             ),
-        );
-    }
-    let appearance = section(
-        Some(tr("Appearance", "Оформление")),
-        true,
-        appearance_rows,
-        Some(tr(
-            "Without blur, panels get a solid fill and the GPU does less work. Blur also turns off while the window is in the background.",
-            "Без размытия панели получают сплошную заливку, а видеокарта меньше нагружается. Размытие также выключается, пока окно в фоне.",
-        )),
-        root,
-        cx,
-    );
-    let titlebar = section(
-        Some(tr("Title bar", "Заголовок окна")),
-        true,
-        platform_titlebar_rows(vec![
-            row(
-                "icons/set_buttons.svg",
-                tr("Window buttons", "Кнопки окна"),
-                choice(
-                    "set-buttons",
-                    &[(Buttons::Macos, "macOS"), (Buttons::Windows, "Windows")],
-                    s.titlebar.window_buttons,
-                    root,
-                    cx,
-                    |s, v| s.titlebar.window_buttons = v,
-                ),
-            ),
-            row(
-                "icons/set_side.svg",
-                tr("Buttons position", "Расположение кнопок"),
-                choice(
-                    "set-side",
-                    &[
-                        (Side::Left, tr("Left", "Слева")),
-                        (Side::Right, tr("Right", "Справа")),
-                    ],
-                    s.titlebar.buttons_side,
-                    root,
-                    cx,
-                    |s, v| s.titlebar.buttons_side = v,
-                ),
-            ),
-            row(
-                "icons/logo.svg",
-                tr("Logo", "Логотип"),
-                toggle("set-logo", s.titlebar.show_logo, root, cx, |s, v| {
-                    s.titlebar.show_logo = v
-                }),
-            ),
-            row(
-                "icons/feed.svg",
-                tr("Feed tab", "Вкладка «Лента»"),
-                toggle("set-feed", s.titlebar.show_feed, root, cx, |s, v| {
-                    s.titlebar.show_feed = v
-                }),
-            ),
-            row(
-                "icons/heart.svg",
-                tr("Likes tab", "Вкладка «Лайки»"),
-                toggle("set-likes", s.titlebar.show_likes, root, cx, |s, v| {
-                    s.titlebar.show_likes = v
-                }),
-            ),
-            row(
-                "icons/library.svg",
-                tr("Library tab", "Вкладка «Библиотека»"),
-                toggle("set-library", s.titlebar.show_library, root, cx, |s, v| {
-                    s.titlebar.show_library = v
-                }),
-            ),
-            row(
-                "icons/search.svg",
-                tr("Search position", "Расположение поиска"),
-                choice(
-                    "set-search",
-                    &[
-                        (SearchPlace::Center, tr("Center", "По центру")),
-                        (SearchPlace::Right, tr("Right", "Справа")),
-                    ],
-                    s.titlebar.search,
-                    root,
-                    cx,
-                    |s, v| s.titlebar.search = v,
-                ),
-            ),
-        ]),
-        None,
-        root,
-        cx,
-    );
-    let privacy = section(
-        Some(tr("Privacy", "Приватность")),
-        true,
-        vec![row(
-            "icons/set_streamer.svg",
-            tr("Streamer mode", "Режим стримера"),
-            toggle("set-streamer", s.general.streamer_mode, root, cx, |s, v| {
-                s.general.streamer_mode = v
-            }),
-        )],
-        Some(tr(
-            "Hides the window from screen sharing and recordings.",
-            "Скрывает окно при демонстрации экрана и записи.",
-        )),
-        root,
-        cx,
-    );
-    let integrations = section(
-        Some(tr("Integrations", "Интеграции")),
-        true,
-        vec![nav_row(
-            "set-discord",
-            ("icons/set_discord.svg", "Discord"),
-            div()
-                .child(if s.discord.enabled {
-                    tr("On", "Вкл.")
+            row_note(
+                "icons/set_drm.svg",
+                tr("Protected tracks (DRM)", "Защищённые треки (DRM)"),
+                if webview {
+                    tr(
+                        "Official player, about 150 MB of memory",
+                        "Официальный плеер, около 150 МБ памяти",
+                    )
                 } else {
-                    tr("Off", "Выкл.")
-                })
-                .into_any_element(),
-            Screen::Discord,
-            root,
-            cx,
-        )],
+                    tr("WebView2 is not installed", "WebView2 не установлен")
+                },
+                if webview { drm } else { locked(drm) },
+            ),
+            row_note(
+                "icons/set_streamer.svg",
+                tr("Streamer mode", "Режим стримера"),
+                tr(
+                    "Hides the window from screen sharing",
+                    "Скрывает окно при записи экрана",
+                ),
+                toggle("set-streamer", s.general.streamer_mode, root, cx, |s, v| {
+                    s.general.streamer_mode = v
+                }),
+            ),
+        ],
         None,
         root,
         cx,
@@ -910,12 +799,234 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
         .gap(px(22.))
         .child(large(tr("Settings", "Настройки")))
         .child(general)
-        .child(playback)
         .child(appearance)
-        .child(titlebar)
-        .child(privacy)
-        .child(integrations)
+        .child(layout)
+        .child(more)
         .child(footer)
+        .into_any_element()
+}
+
+fn top_bar_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let t = &root.settings.titlebar;
+    let mut placement = Vec::new();
+    // macOS always shows its own window buttons.
+    if !cfg!(target_os = "macos") {
+        placement.push(row(
+            "icons/set_buttons.svg",
+            tr("Window buttons", "Кнопки окна"),
+            choice(
+                "set-buttons",
+                &[(Buttons::Macos, "macOS"), (Buttons::Windows, "Windows")],
+                t.window_buttons,
+                root,
+                cx,
+                |s, v| s.titlebar.window_buttons = v,
+            ),
+        ));
+    }
+    placement.push(row(
+        "icons/set_side.svg",
+        tr("Buttons position", "Положение кнопок"),
+        choice(
+            "set-side",
+            &[
+                (Side::Left, tr("Left", "Слева")),
+                (Side::Right, tr("Right", "Справа")),
+            ],
+            t.buttons_side,
+            root,
+            cx,
+            |s, v| s.titlebar.buttons_side = v,
+        ),
+    ));
+    placement.push(row(
+        "icons/search.svg",
+        tr("Search", "Поиск"),
+        choice(
+            "set-search",
+            &[
+                (SearchPlace::Center, tr("Center", "По центру")),
+                (SearchPlace::Right, tr("Right", "Справа")),
+            ],
+            t.search,
+            root,
+            cx,
+            |s, v| s.titlebar.search = v,
+        ),
+    ));
+    let shown = vec![
+        row(
+            "icons/logo.svg",
+            tr("Logo", "Логотип"),
+            toggle("set-logo", t.show_logo, root, cx, |s, v| {
+                s.titlebar.show_logo = v
+            }),
+        ),
+        row(
+            "icons/feed.svg",
+            tr("Feed", "Лента"),
+            toggle("set-feed", t.show_feed, root, cx, |s, v| {
+                s.titlebar.show_feed = v
+            }),
+        ),
+        row(
+            "icons/heart.svg",
+            tr("Likes", "Лайки"),
+            toggle("set-likes", t.show_likes, root, cx, |s, v| {
+                s.titlebar.show_likes = v
+            }),
+        ),
+        row(
+            "icons/library.svg",
+            tr("Library", "Библиотека"),
+            toggle("set-library", t.show_library, root, cx, |s, v| {
+                s.titlebar.show_library = v
+            }),
+        ),
+    ];
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .child(large(tr("Top bar", "Верхняя панель")))
+        .child(section(None, true, placement, None, root, cx))
+        .child(section(
+            Some(tr("Show", "Показывать")),
+            true,
+            shown,
+            None,
+            root,
+            cx,
+        ))
+        .into_any_element()
+}
+
+type DockButton = (
+    &'static str,
+    &'static str,
+    &'static str,
+    bool,
+    fn(&mut Settings, bool),
+);
+
+fn dock_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
+    let s = &root.settings;
+    let b = &s.dock_buttons;
+    let mut look = vec![row(
+        "icons/set_dock.svg",
+        tr("Width", "Ширина"),
+        choice(
+            "set-dock",
+            &[
+                (Dock::Normal, tr("Normal", "Обычная")),
+                (Dock::Wide, tr("Wide", "Полная")),
+            ],
+            s.dock,
+            root,
+            cx,
+            |s, v| s.dock = v,
+        ),
+    )];
+    if b.volume {
+        look.push(row(
+            "icons/speaker_body.svg",
+            tr("Vertical volume", "Вертикальная громкость"),
+            toggle(
+                "set-volume-vertical",
+                s.volume_vertical,
+                root,
+                cx,
+                |s, v| s.volume_vertical = v,
+            ),
+        ));
+    }
+    // In the order they stand in the dock.
+    let buttons: [DockButton; 9] = [
+        (
+            "dock-shuffle",
+            "icons/shuffle.svg",
+            tr("Shuffle", "Перемешивание"),
+            b.shuffle,
+            |s, v| s.dock_buttons.shuffle = v,
+        ),
+        (
+            "dock-repeat",
+            "icons/repeat.svg",
+            tr("Repeat", "Повтор"),
+            b.repeat,
+            |s, v| s.dock_buttons.repeat = v,
+        ),
+        (
+            "dock-volume",
+            "icons/speaker.svg",
+            tr("Volume", "Громкость"),
+            b.volume,
+            |s, v| s.dock_buttons.volume = v,
+        ),
+        (
+            "dock-more",
+            "icons/more.svg",
+            tr("Track menu", "Меню трека"),
+            b.more,
+            |s, v| s.dock_buttons.more = v,
+        ),
+        (
+            "dock-link",
+            "icons/link.svg",
+            tr("Copy link", "Копировать ссылку"),
+            b.link,
+            |s, v| s.dock_buttons.link = v,
+        ),
+        (
+            "dock-equalizer",
+            "icons/equalizer.svg",
+            tr("Equalizer", "Эквалайзер"),
+            b.equalizer,
+            |s, v| s.dock_buttons.equalizer = v,
+        ),
+        (
+            "dock-lyrics",
+            "icons/lyrics.svg",
+            tr("Lyrics", "Текст песни"),
+            b.lyrics,
+            |s, v| s.dock_buttons.lyrics = v,
+        ),
+        (
+            "dock-queue",
+            "icons/queue.svg",
+            tr("Queue", "Очередь"),
+            b.queue,
+            |s, v| s.dock_buttons.queue = v,
+        ),
+        (
+            "dock-like",
+            "icons/heart.svg",
+            tr("Like", "Лайк"),
+            b.like,
+            |s, v| s.dock_buttons.like = v,
+        ),
+    ];
+    let rows = buttons
+        .into_iter()
+        .map(|(id, icon, title, on, change)| row(icon, title, toggle(id, on, root, cx, change)))
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .child(large(tr("Dock", "Док")))
+        .child(section(None, true, look, None, root, cx))
+        .child(section(
+            Some(tr("Buttons", "Кнопки")),
+            true,
+            rows,
+            Some(tr(
+                "Shortcuts of hidden buttons keep working.",
+                "Горячие клавиши скрытых кнопок продолжают работать.",
+            )),
+            root,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -1430,6 +1541,8 @@ fn title(screen: Screen) -> &'static str {
         Screen::Main => tr("Settings", "Настройки"),
         Screen::Discord => "Discord",
         Screen::AppIcon => tr("App icon", "Иконка приложения"),
+        Screen::TopBar => tr("Top bar", "Верхняя панель"),
+        Screen::Dock => tr("Dock", "Док"),
     }
 }
 
@@ -1441,6 +1554,8 @@ pub fn panel(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         Screen::Main => main_screen(root, cx),
         Screen::Discord => discord_screen(root, cx),
         Screen::AppIcon => icon_screen(root, cx),
+        Screen::TopBar => top_bar_screen(root, cx),
+        Screen::Dock => dock_screen(root, cx),
     };
     let offset = -f32::from(root.settings_scroll.handle.offset().y);
     let scrolled = if offset > 24. { 1. } else { 0. };

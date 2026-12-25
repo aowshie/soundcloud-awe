@@ -121,6 +121,44 @@ impl Default for Titlebar {
     }
 }
 
+impl Titlebar {
+    /// macOS always gets its own buttons: the Windows ones need Win32 hit-testing and glyphs.
+    pub fn mac_buttons(&self) -> bool {
+        cfg!(target_os = "macos") || self.window_buttons == Buttons::Macos
+    }
+}
+
+/// Which of the dock's optional buttons are shown.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockButtons {
+    pub shuffle: bool,
+    pub repeat: bool,
+    pub volume: bool,
+    pub more: bool,
+    pub link: bool,
+    pub equalizer: bool,
+    pub lyrics: bool,
+    pub queue: bool,
+    pub like: bool,
+}
+
+impl Default for DockButtons {
+    fn default() -> Self {
+        Self {
+            shuffle: true,
+            repeat: true,
+            volume: true,
+            more: true,
+            link: true,
+            equalizer: true,
+            lyrics: true,
+            queue: true,
+            like: true,
+        }
+    }
+}
+
 pub const CONTENT_WIDTH: u32 = 1240;
 pub const CONTENT_MIN: u32 = 1240;
 pub const CONTENT_MAX: u32 = 3840;
@@ -253,6 +291,7 @@ pub struct Settings {
     pub general: General,
     pub titlebar: Titlebar,
     pub dock: Dock,
+    pub dock_buttons: DockButtons,
     pub content: Content,
     pub content_width: Option<u32>,
     pub content_bar: bool,
