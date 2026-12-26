@@ -234,7 +234,7 @@ impl Audio {
             return;
         }
         drop(web);
-        self.mark_playing(false);
+        self.update_loaded(|status| status.playing = false);
         let _ = self.commands.send(Command::Pause);
     }
 
@@ -252,16 +252,16 @@ impl Audio {
             return;
         }
         drop(web);
-        self.mark_playing(true);
+        self.update_loaded(|status| status.playing = true);
         let _ = self.commands.send(Command::Resume);
     }
 
-    fn mark_playing(&self, playing: bool) {
+    fn update_loaded(&self, update: impl FnOnce(&mut Status)) {
         if let Ok(mut status) = self.status.lock()
             && status.loaded
             && !status.failed
         {
-            status.playing = playing;
+            update(&mut status);
         }
     }
 
@@ -283,6 +283,8 @@ impl Audio {
             return;
         }
         drop(web);
+        // The media controls read status again before the decoder handles the seek.
+        self.update_loaded(|status| status.position_ms = position_ms.min(status.duration_ms));
         let _ = self.commands.send(Command::Seek(position_ms));
     }
 
@@ -856,6 +858,26 @@ impl Read for SegmentReader {
 mod tests {
     use super::*;
     use crate::api::Session;
+
+    #[test]
+    fn seek_is_visible_before_the_decoder_picks_it_up() {
+        let (commands, pending) = mpsc::channel();
+        let audio = Audio {
+            commands,
+            status: Arc::new(Mutex::new(Status {
+                loaded: true,
+                position_ms: 2_000,
+                duration_ms: 90_000,
+                ..Default::default()
+            })),
+            web: Default::default(),
+            volume: std::cell::Cell::new(1.),
+        };
+        audio.seek(45_000);
+        assert_eq!(audio.status().position_ms, 45_000);
+        assert!(!audio.status().playing);
+        assert!(matches!(pending.try_recv(), Ok(Command::Seek(45_000))));
+    }
 
     #[test]
     #[ignore]
