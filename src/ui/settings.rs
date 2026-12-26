@@ -715,6 +715,12 @@ fn main_screen(root: &Root, cx: &mut Context<Root>) -> AnyElement {
             row_note(
                 "icons/set_streamer.svg",
                 tr("Streamer mode", "Режим стримера"),
+                #[cfg(target_os = "macos")]
+                tr(
+                    "Hides track info in Now Playing and Discord. The window stays visible in captures.",
+                    "Скрывает трек в «Сейчас играет» и Discord. Окно видно в записи экрана.",
+                ),
+                #[cfg(target_os = "windows")]
                 tr(
                     "Hides the window from screen sharing",
                     "Скрывает окно при записи экрана",

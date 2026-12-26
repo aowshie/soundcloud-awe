@@ -20,6 +20,9 @@ fn menu(settings: &Settings) -> (Menu, CheckMenuItem) {
     let menu = Menu::new();
     let streamer = CheckMenuItem::with_id(
         "streamer",
+        #[cfg(target_os = "macos")]
+        tr("Hide track in Now Playing and Discord"),
+        #[cfg(target_os = "windows")]
         tr("Streamer mode"),
         true,
         settings.general.streamer_mode,

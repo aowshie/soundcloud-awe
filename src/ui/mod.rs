@@ -3598,6 +3598,7 @@ impl Root {
         cx.notify();
     }
 
+    #[cfg(target_os = "windows")]
     fn apply_streamer(&mut self, previous: bool) {
         if !crate::native::change_streamer(
             &mut self.settings.general.streamer_mode,
@@ -3620,6 +3621,7 @@ impl Root {
         }
     }
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
         self.apply_streamer(self.applied.general.streamer_mode);
         let settings = self.settings.clone();
         cx.background_spawn(crate::settings::save_latest(settings))
@@ -3650,12 +3652,15 @@ impl Root {
     }
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
-        self.apply_streamer(false);
-        if self.applied.general.streamer_mode != self.settings.general.streamer_mode {
-            cx.background_spawn(crate::settings::save_latest(self.settings.clone()))
-                .detach();
+        #[cfg(target_os = "windows")]
+        {
+            self.apply_streamer(false);
+            if self.applied.general.streamer_mode != self.settings.general.streamer_mode {
+                cx.background_spawn(crate::settings::save_latest(self.settings.clone()))
+                    .detach();
+            }
+            self.applied.general.streamer_mode = self.settings.general.streamer_mode;
         }
-        self.applied.general.streamer_mode = self.settings.general.streamer_mode;
         crate::settings::apply(&self.settings);
         if let Some(hwnd) = self.hwnd {
             crate::native::set_icon(hwnd, self.settings.app_icon);
@@ -3885,6 +3890,11 @@ impl Root {
     }
 
     fn sync_discord(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.settings.general.streamer_mode {
+            self.discord.set(None);
+            return;
+        }
         let lyric = self.discord_lyric();
         let track = self
             .now

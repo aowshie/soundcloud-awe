@@ -25,6 +25,7 @@ pub fn rgba(icon: AppIcon, size: u32) -> Option<(Vec<u8>, u32, u32)> {
     Some((image.into_raw(), width, height))
 }
 
+#[cfg(any(target_os = "windows", test))]
 pub fn change_streamer(
     current: &mut bool,
     previous: bool,

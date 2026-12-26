@@ -303,6 +303,7 @@ pub fn tr(text: &'static str) -> &'static str {
         "WebView2 is not available on this PC." => "На этом ПК нет WebView2.",
         "Show" => "Показать",
         "Quit" => "Выход",
+        "Hide track in Now Playing and Discord" => "Скрыть трек в «Сейчас играет» и Discord",
         "Streamer mode" => "Режим стримера",
         "Found" => "Найдено:",
         "Newest" => "Новые",

@@ -20,7 +20,7 @@ Download the latest release from the [Releases](../../releases) page.
 - **Discord Rich Presence**: track, artist, artwork and progress, with editable lines and a live preview in settings. Optionally shows the line being sung in the member list
 - **Playlists**: covers from the first track, as on SoundCloud, a lock on private ones, and an editor to reorder tracks by dragging, change the cover and check that a new link is free
 - **Covers and text**: click a cover to see it larger, right-click to copy or save it at full size. Titles, descriptions, comments and names can be selected and copied
-- **Streamer mode**: hides the window from screen sharing and recordings
+- **Streamer mode**: hides the window from screen capture on Windows. On macOS it hides track details in Now Playing and clears Discord activity. Exclude the window in your capture software before sharing.
 - **Light or dark theme**, macOS-style or Windows window buttons, four app icons
 - **Media keys** for play, pause, next and previous. See the track, cover and progress in macOS Now Playing or the Windows volume flyout and lock screen
 - **Tray**: close to tray and start minimized

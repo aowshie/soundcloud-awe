@@ -9,17 +9,12 @@ use dispatch2::DispatchQueue;
 use gpui::{App, AsyncApp, KeyBinding, Menu, MenuItem, PromptLevel, actions};
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker, msg_send};
-use objc2_app_kit::{
-    NSApplication, NSImage, NSRequestUserAttentionType, NSView, NSWindow, NSWindowSharingType,
-};
+use objc2_app_kit::{NSApplication, NSImage, NSRequestUserAttentionType, NSView, NSWindow};
 use objc2_foundation::NSData;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::rgba;
 use crate::settings::AppIcon;
-
-/// How messages to the user name the operating system.
-pub const OS_NAME: &str = "macOS";
 
 thread_local! {
     /// Lets `warn` reach GPUI from the main dispatch queue. Set by `init`.
@@ -92,21 +87,6 @@ pub fn show(view: isize) {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
     }
-}
-
-/// Reports whether AppKit applied the change. A missing window counts as a failure, so the
-/// streamer mode toggle rolls back instead of showing protection the window doesn't have.
-pub fn protect(view: isize, on: bool) -> bool {
-    let Some(window) = window(view) else {
-        return false;
-    };
-    let sharing = if on {
-        NSWindowSharingType::None
-    } else {
-        NSWindowSharingType::ReadOnly
-    };
-    window.setSharingType(sharing);
-    window.sharingType() == sharing
 }
 
 /// Shows the warning through GPUI's prompt, which macOS presents as a sheet on the app's window,
