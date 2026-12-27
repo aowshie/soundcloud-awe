@@ -19,6 +19,7 @@ const FOLLOWING_PAGES: usize = 25;
 const PAGE_LIMIT: u64 = 2 * 1024 * 1024;
 const SCRIPT_LIMIT: u64 = 8 * 1024 * 1024;
 const MEDIA_LIMIT: u64 = 16 * 1024 * 1024;
+const MEDIA_STALL: std::time::Duration = std::time::Duration::from_secs(6);
 const WAVE_LIMIT: u64 = 512 * 1024;
 const WAVE_POINTS: usize = 480;
 const COOKIE_MAX: usize = 512;
@@ -1180,8 +1181,8 @@ impl Session {
         let urls = hls.init.iter().chain(hls.segments.first().map(|s| &s.url));
         for url in urls {
             match fetch_media(url) {
-                Some(data) => head.push(data),
-                None => break,
+                Ok(data) => head.push(data),
+                Err(_) => break,
             }
         }
         Ok((hls, head))
@@ -2057,17 +2058,26 @@ fn parse_playlist(text: &str) -> Option<Hls> {
     })
 }
 
-pub fn fetch_media(url: &str) -> Option<Vec<u8>> {
+pub fn fetch_media(url: &str) -> Result<Vec<u8>, ApiError> {
     if !allowed_media_host(url) {
-        return None;
+        return Err(ApiError::Format);
     }
-    let mut response = http::agent().get(url).call().ok()?;
+    // A stalled connection is dropped early, while there is still sound left to retry in.
+    let mut response = http::agent()
+        .get(url)
+        .config()
+        .timeout_connect(Some(MEDIA_STALL))
+        .timeout_recv_response(Some(MEDIA_STALL))
+        .timeout_per_read(Some(MEDIA_STALL))
+        .build()
+        .call()
+        .map_err(http::error)?;
     response
         .body_mut()
         .with_config()
         .limit(MEDIA_LIMIT)
         .read_to_vec()
-        .ok()
+        .map_err(http::error)
 }
 
 fn allowed_media_host(url: &str) -> bool {

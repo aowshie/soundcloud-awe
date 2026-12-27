@@ -53,7 +53,7 @@ use crate::audio::{Audio, Status};
 use crate::thumb::{self, Thumbs};
 use crate::{theme, token};
 
-const IMAGE_WORKERS: usize = 4;
+const IMAGE_WORKERS: usize = 8;
 const UPDATE_COOLDOWN: Duration = Duration::from_secs(30);
 const IMAGE_CAP: usize = 420;
 const AMBIENT_FRAME: Duration = Duration::from_millis(40);

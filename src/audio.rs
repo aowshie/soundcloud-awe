@@ -17,11 +17,14 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions, ReadOnlySource};
 use symphonia::core::meta::MetadataOptions;
 
-use crate::api::{self, Hls};
+use crate::api::{self, ApiError, Hls};
 
 const BUFFER_SECONDS: usize = 6;
 const CHUNK: usize = 4096;
-const FETCH_ATTEMPTS: usize = 3;
+/// Segments that wait downloaded; one more is on its way. A segment lasts about ten seconds.
+const SEGMENTS_AHEAD: usize = 2;
+const FETCH_ATTEMPTS: u32 = 5;
+const RETRY_AFTER: Duration = Duration::from_millis(300);
 const TICK: Duration = Duration::from_millis(10);
 const PLAY_TICK: Duration = Duration::from_millis(50);
 const PAUSE_TICK: Duration = Duration::from_millis(250);
@@ -753,7 +756,7 @@ fn decode(
     urls.drain(..head.len().min(urls.len()));
     let reader = SegmentReader {
         ready: head.into(),
-        urls,
+        segments: Mutex::new(download(urls, queue.clone(), api::fetch_media).map_err(|_| ())?),
         buffer: Vec::new(),
         cursor: 0,
         queue: queue.clone(),
@@ -818,9 +821,53 @@ fn decode(
     Ok(())
 }
 
+/// Downloads the segments in order, ahead of the decoder. Dropping the receiver stops it.
+fn download(
+    urls: VecDeque<String>,
+    queue: Arc<Queue>,
+    fetch: impl Fn(&str) -> Result<Vec<u8>, ApiError> + Send + 'static,
+) -> io::Result<Receiver<Option<Vec<u8>>>> {
+    let (sender, receiver) = mpsc::sync_channel(SEGMENTS_AHEAD);
+    std::thread::Builder::new()
+        .name("segments".into())
+        .spawn(move || {
+            for url in urls {
+                let data = fetch_segment(&url, &queue, &fetch);
+                let failed = data.is_none();
+                if sender.send(data).is_err() || failed {
+                    return;
+                }
+            }
+        })?;
+    Ok(receiver)
+}
+
+fn fetch_segment(
+    url: &str,
+    queue: &Queue,
+    fetch: &impl Fn(&str) -> Result<Vec<u8>, ApiError>,
+) -> Option<Vec<u8>> {
+    for attempt in 0..FETCH_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(RETRY_AFTER * 2u32.pow(attempt - 1));
+        }
+        if queue.cancelled() {
+            return None;
+        }
+        match fetch(url) {
+            Ok(data) => return Some(data),
+            // An expired link stays expired; the player asks for fresh ones.
+            Err(ApiError::Status(400..=428 | 430..=499) | ApiError::Format) => return None,
+            Err(_) => {}
+        }
+    }
+    None
+}
+
 struct SegmentReader {
     ready: VecDeque<Vec<u8>>,
-    urls: VecDeque<String>,
+    // The mutex is never contended: the media source only has to be `Sync`.
+    segments: Mutex<Receiver<Option<Vec<u8>>>>,
     buffer: Vec<u8>,
     cursor: usize,
     queue: Arc<Queue>,
@@ -834,15 +881,16 @@ impl Read for SegmentReader {
             }
             let data = match self.ready.pop_front() {
                 Some(data) => data,
-                None => {
-                    let Some(url) = self.urls.pop_front() else {
-                        return Ok(0);
-                    };
-                    (0..FETCH_ATTEMPTS)
-                        .take_while(|_| !self.queue.cancelled())
-                        .find_map(|_| api::fetch_media(&url))
-                        .ok_or_else(|| io::Error::other("segment download failed"))?
-                }
+                None => match self
+                    .segments
+                    .get_mut()
+                    .map_err(|_| io::Error::other("segment queue"))?
+                    .recv_timeout(Duration::from_millis(100))
+                {
+                    Ok(data) => data.ok_or_else(|| io::Error::other("segment download failed"))?,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                },
             };
             self.buffer = data;
             self.cursor = 0;
@@ -877,6 +925,53 @@ mod tests {
         assert_eq!(audio.status().position_ms, 45_000);
         assert!(!audio.status().playing);
         assert!(matches!(pending.try_recv(), Ok(Command::Seek(45_000))));
+    }
+
+    fn urls(count: usize) -> VecDeque<String> {
+        (0..count).map(|index| index.to_string()).collect()
+    }
+
+    #[test]
+    fn segments_download_ahead_in_order_and_stop_with_the_reader() {
+        let (seen, fetched) = mpsc::channel();
+        let segments = download(urls(9), Queue::new(), move |url| {
+            seen.send(url.to_owned()).unwrap();
+            Ok(url.as_bytes().to_vec())
+        })
+        .unwrap();
+        let wait = Duration::from_secs(5);
+        // Nothing is read yet, so only the ones ahead and the one in hand are fetched.
+        for index in 0..=SEGMENTS_AHEAD {
+            assert_eq!(fetched.recv_timeout(wait).unwrap(), index.to_string());
+        }
+        assert!(fetched.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(segments.recv_timeout(wait).unwrap().unwrap(), b"0");
+        assert_eq!(fetched.recv_timeout(wait).unwrap(), "3");
+        assert_eq!(segments.recv_timeout(wait).unwrap().unwrap(), b"1");
+        drop(segments);
+        while fetched.recv_timeout(wait).is_ok() {}
+        assert!(matches!(
+            fetched.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn segment_retries_a_bad_network_but_not_an_expired_link() {
+        for (error, expected) in [(ApiError::Network, 2), (ApiError::Status(403), 1)] {
+            let calls = std::cell::Cell::new(0);
+            let expired = matches!(error, ApiError::Status(_));
+            let data = fetch_segment("0", &Queue::new(), &|_| {
+                calls.set(calls.get() + 1);
+                match (calls.get(), expired) {
+                    (1, true) => Err(ApiError::Status(403)),
+                    (1, false) => Err(ApiError::Network),
+                    _ => Ok(vec![1]),
+                }
+            });
+            assert_eq!(calls.get(), expected);
+            assert_eq!(data.is_some(), !expired);
+        }
     }
 
     #[test]

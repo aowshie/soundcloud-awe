@@ -11,6 +11,7 @@ mod lottie;
 mod lyrics;
 mod media;
 mod native;
+mod proxy;
 mod settings;
 mod storage;
 mod taskbar;
