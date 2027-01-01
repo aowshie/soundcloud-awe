@@ -495,6 +495,7 @@ impl Root {
         } else {
             self.audio.resume();
             self.status.playing = self.status.loaded;
+            self.status_at = Instant::now();
             cx.notify();
         }
     }
@@ -731,7 +732,9 @@ impl Root {
                     } == this.status;
                     if moved_only
                         && (!this.hwnd.is_some_and(crate::native::visible)
-                            || (!this.active && this.polls % BACKGROUND_POLLS != 0))
+                            || (!this.active
+                                && !this.lyrics_open
+                                && this.polls % BACKGROUND_POLLS != 0))
                     {
                         this.status = status;
                         this.status_at = std::time::Instant::now();

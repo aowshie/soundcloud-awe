@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use dispatch2::DispatchQueue;
 use gpui::{App, AsyncApp, KeyBinding, Menu, MenuItem, PromptLevel, actions};
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, msg_send};
+use objc2::{AnyThread, MainThreadMarker, class, msg_send};
 use objc2_app_kit::{NSApplication, NSImage, NSRequestUserAttentionType, NSView, NSWindow};
 use objc2_foundation::NSData;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -87,6 +87,11 @@ pub fn show(view: isize) {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
     }
+}
+
+/// Whether a two-finger swipe turns pages, from System Settings → Trackpad → More Gestures.
+pub fn swipes_between_pages() -> bool {
+    unsafe { msg_send![class!(NSEvent), isSwipeTrackingFromScrollEventsEnabled] }
 }
 
 /// Shows the warning through GPUI's prompt, which macOS presents as a sheet on the app's window,

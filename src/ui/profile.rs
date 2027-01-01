@@ -76,6 +76,13 @@ pub struct State {
     cropper: Option<Cropper>,
 }
 
+impl State {
+    /// Whether an editor or a picture covers the page.
+    pub fn covers(&self) -> bool {
+        self.editor.is_some() || self.cropper.is_some() || self.viewer.is_some()
+    }
+}
+
 pub struct Cropper {
     user: u64,
     source: Arc<image::DynamicImage>,

@@ -31,6 +31,7 @@ mod side;
 mod sign_in;
 mod slider;
 mod suggest;
+mod swipe;
 mod switch;
 mod top_bar;
 mod up_next;
@@ -74,6 +75,8 @@ const PAGE_RETRY: Duration = Duration::from_secs(6);
 const UPDATE_POLL: Duration = Duration::from_secs(10 * 60);
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const SIDE_ITEMS: usize = 3;
+const LISTED_TRIES: usize = 5;
+const LISTED_AFTER: Duration = Duration::from_millis(900);
 const SKIP_MAX: u8 = 5;
 const REVIVE_EVERY: Duration = Duration::from_secs(60);
 
@@ -439,6 +442,8 @@ pub struct Root {
     eq_view: equalizer::View,
     queue_view: up_next::View,
     playlist_name: gpui::Entity<input::TextInput>,
+    /// The profile's Playlists tab asks for a new playlist's name.
+    playlist_draft: bool,
     progress_bounds: Rc<Cell<Bounds<Pixels>>>,
     scrub: Option<f32>,
     shuffle: bool,
@@ -447,6 +452,7 @@ pub struct Root {
     fades: fade::Fades,
     home_scroll: scroll::Smooth,
     shelf_scrolls: std::cell::RefCell<HashMap<String, gpui::ScrollHandle>>,
+    swipe: swipe::Swipe,
     lazy: lazy::Store,
     feed_scroll: scroll::Smooth,
     detail_scroll: scroll::Smooth,
@@ -758,6 +764,7 @@ impl Root {
             fades: fade::Fades::default(),
             home_scroll: scroll::Smooth::default(),
             shelf_scrolls: std::cell::RefCell::new(HashMap::new()),
+            swipe: Default::default(),
             lazy: Default::default(),
             feed_scroll: scroll::Smooth::default(),
             detail_scroll: scroll::Smooth::default(),
@@ -787,6 +794,7 @@ impl Root {
             lyric_view: lyrics::View::default(),
             eq_view: equalizer::View::default(),
             queue_view: up_next::View::default(),
+            playlist_draft: false,
             playlist_name: cx
                 .new(|cx| input::TextInput::new(crate::i18n::tr("New playlist"), 100, cx)),
             settings_screen: settings::Screen::Main,
@@ -1020,7 +1028,10 @@ impl Root {
     fn reload(&mut self, page: Page, cx: &mut Context<Self>) {
         match page {
             Page::Track(id) => self.load_track(id, true, cx),
-            Page::User(id) => self.load_user(id, true, cx),
+            Page::User(id) => {
+                self.load_user(id, true, cx);
+                self.refresh_tabs(cx);
+            }
             Page::Playlist(key) => self.load_playlist(key, true, cx),
             Page::People(kind, id) => self.load_people(kind, id, true, cx),
             _ => {}
@@ -2341,12 +2352,109 @@ impl Root {
             return;
         }
         view.tab = tab;
+        self.playlist_draft = false;
         cx.notify();
         if view.tabs.contains_key(&tab) {
             return;
         }
         view.tab_loading = true;
         self.load_tab(tab, None, cx);
+    }
+
+    /// Brings the open tab up to date; the others load again when they are opened. The first
+    /// tab comes with the profile itself.
+    fn refresh_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.user_view.as_mut() else {
+            return;
+        };
+        let tab = view.tab;
+        let keep = |other: &api::Tab| *other == api::Tab::All || *other == tab;
+        view.tabs.retain(|other, _| keep(other));
+        view.next.retain(|other, _| keep(other));
+        if tab != api::Tab::All {
+            self.refresh_tab(tab, false, cx);
+        }
+    }
+
+    /// Loads the start of a profile tab again, in place of the list on screen. After something
+    /// was `added`, SoundCloud may take a moment to list it, so that is waited for.
+    fn refresh_tab(&mut self, tab: api::Tab, added: bool, cx: &mut Context<Self>) {
+        let own = self.library.user_id;
+        let Some(view) = self
+            .user_view
+            .as_ref()
+            .filter(|view| !added || Some(view.id) == own)
+        else {
+            return;
+        };
+        // A tab that was never opened loads when it is.
+        let Some(known) = view.tabs.get(&tab) else {
+            return;
+        };
+        let known: HashSet<String> = known.iter().map(|item| item.id.clone()).collect();
+        let id = view.id;
+        let session = self.session.clone();
+        let origin = session.clone();
+        cx.spawn(async move |this, cx| {
+            let attempts = if added { LISTED_TRIES } else { 1 };
+            let mut found = None;
+            for attempt in 0..attempts {
+                if attempt > 0 {
+                    cx.background_executor().timer(LISTED_AFTER).await;
+                }
+                let session = session.clone();
+                let page = cx
+                    .background_executor()
+                    .spawn(async move { session.user_tab_page(id, tab, None) })
+                    .await;
+                if let Ok(page) = page {
+                    let listed = page.0.iter().any(|item| !known.contains(&item.id));
+                    found = Some(page);
+                    if listed {
+                        break;
+                    }
+                }
+            }
+            let Some((items, next)) = found else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if !this.same_session(&origin) {
+                    return;
+                }
+                let Some(view) = this.user_view.as_mut().filter(|view| view.id == id) else {
+                    return;
+                };
+                let Some(list) = view.tabs.get_mut(&tab) else {
+                    return;
+                };
+                let images = items
+                    .iter()
+                    .filter_map(|item| item.artwork.clone())
+                    .collect();
+                let waves = items
+                    .iter()
+                    .filter_map(|item| item.waveform.clone())
+                    .collect();
+                let sets = items.clone();
+                if added {
+                    // Pages loaded further down stay.
+                    put_first(list, items);
+                } else if !view.more {
+                    *list = items;
+                    match next {
+                        Some(next) => view.next.insert(tab, next),
+                        None => view.next.remove(&tab),
+                    };
+                }
+                this.request_sets(&sets, cx);
+                this.request_images(images, cx);
+                this.request_waves(waves, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn load_tab(&mut self, tab: api::Tab, offset: Option<String>, cx: &mut Context<Self>) {
@@ -4352,6 +4460,7 @@ impl Render for Root {
             .text_size(px(14.))
             .line_height(px(20.))
             .child(outside_clicks(cx))
+            .children(cfg!(target_os = "macos").then(|| swipe::listener(self, cx)))
             .on_mouse_down(
                 gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
                 cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| this.back(cx)),
@@ -4426,12 +4535,20 @@ impl Render for Root {
                         .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.load(cx))),
                 )
             })
+            .children(swipe::mark(self))
             .children(notices::popup(self, cx))
             .children(messages::popup(self, cx))
             .children(peek::render(self, cx))
             .children(menu::render(self, cx))
             .children(picture::render(self, window, cx))
     }
+}
+
+/// Puts a fresh first page in front of a longer `list`, each item once.
+fn put_first(list: &mut Vec<Item>, mut page: Vec<Item>) {
+    let fresh: HashSet<String> = page.iter().map(|item| item.id.clone()).collect();
+    page.extend(list.drain(..).filter(|item| !fresh.contains(&item.id)));
+    *list = page;
 }
 
 /// The `items` that `list` does not have yet, each once.
@@ -4653,6 +4770,22 @@ pub fn glass_fade(radius: f32, hover: f32, shown: f32) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_playlist_goes_first_and_later_pages_stay() {
+        let items = |ids: &[&str]| -> Vec<super::Item> {
+            ids.iter()
+                .map(|id| super::Item {
+                    id: (*id).to_owned(),
+                    ..Default::default()
+                })
+                .collect()
+        };
+        let mut list = items(&["a", "b", "c", "d"]);
+        super::put_first(&mut list, items(&["new", "a", "b"]));
+        let ids: Vec<&str> = list.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["new", "a", "b", "c", "d"]);
+    }
+
     #[test]
     fn shortcuts_are_valid() {
         assert_eq!(super::shortcuts().len(), 28);

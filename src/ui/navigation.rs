@@ -43,6 +43,7 @@ impl Root {
     pub(super) fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         // Any page change, a repeated search included, reveals the page under the lyrics.
         self.lyrics_open = false;
+        self.playlist_draft = false;
         let sibling = match (self.page, page) {
             (Page::Library(_), Page::Library(_)) => true,
             (Page::People(from, a), Page::People(to, b)) => {

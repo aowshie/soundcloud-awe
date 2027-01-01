@@ -58,6 +58,13 @@ pub fn tr(text: &'static str) -> &'static str {
         "Clear" => "Очистить",
         "Similar tracks will play next" => "Дальше заиграют похожие треки",
         "New playlist" => "Новый плейлист",
+        "No playlists yet" => "Плейлистов пока нет",
+        "Create one and add tracks to it from their menu." => {
+            "Создайте первый и добавляйте в него треки через их меню."
+        }
+        "Create" => "Создать",
+        "Creating..." => "Создаём...",
+        "This playlist has no tracks yet" => "В этом плейлисте пока нет треков",
         "Add to Next up" => "Играть следующим",
         "Add to playlist" => "Добавить в плейлист",
         "Station" => "Станция",

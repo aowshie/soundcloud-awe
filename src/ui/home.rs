@@ -461,6 +461,7 @@ fn section(
             div()
                 .relative()
                 .child(row)
+                .children(cfg!(target_os = "macos").then(|| root.swipe.row(handle.clone())))
                 .child(fade(270.).left_0().opacity(left_alpha))
                 .child(fade(90.).right_0().opacity(right_alpha))
                 .when(left_alpha > 0.01, |el| el.child(arrow(false, root, cx)))

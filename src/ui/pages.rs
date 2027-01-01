@@ -1330,6 +1330,9 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         ))
         .child(super::profile::actions(profile, root, cx));
     let items = view.items();
+    let own_playlists = view.tab == Tab::Playlists
+        && root.library.user_id == Some(profile.id)
+        && view.tabs.contains_key(&view.tab);
     let list = if !view.tabs.contains_key(&view.tab) {
         div()
             .flex()
@@ -1337,6 +1340,8 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
             .gap(px(16.))
             .children((0..3).map(|_| skeleton(480., 20.)))
             .into_any_element()
+    } else if items.is_empty() && own_playlists {
+        first_playlist(root, cx)
     } else if items.is_empty() {
         div()
             .text_color(theme::fg_3())
@@ -1363,6 +1368,9 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
         .flex_col()
         .gap(px(16.))
         .child(bar)
+        .when(own_playlists && !items.is_empty(), |el| {
+            el.child(new_playlist(true, root, cx))
+        })
         .child(list)
         .when(view.more, |el| {
             el.child(
@@ -1541,6 +1549,146 @@ pub fn user(root: &Root, cx: &mut Context<Root>) -> impl IntoElement {
                     cx,
                 )),
         )
+}
+
+/// The own Playlists tab before there are any.
+fn first_playlist(root: &Root, cx: &mut Context<Root>) -> gpui::AnyElement {
+    div()
+        .w_full()
+        .py(px(56.))
+        .px(px(24.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(HERO_RADIUS))
+        .bg(theme::glass())
+        .child(
+            div()
+                .size(px(64.))
+                .mb(px(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(18.))
+                .bg(theme::glass_hover())
+                .child(
+                    svg()
+                        .path("icons/playlist_add.svg")
+                        .size(px(30.))
+                        .text_color(theme::fg_2()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(18.))
+                .line_height(px(24.))
+                .font_weight(FontWeight::BOLD)
+                .child(crate::i18n::tr("No playlists yet")),
+        )
+        .child(
+            div()
+                .text_center()
+                .text_color(theme::fg_2())
+                .child(crate::i18n::tr(
+                    "Create one and add tracks to it from their menu.",
+                )),
+        )
+        .child(
+            div()
+                .mt(px(14.))
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(new_playlist(false, root, cx)),
+        )
+        .into_any_element()
+}
+
+/// A button that turns into a field for the new playlist's name.
+fn new_playlist(quiet: bool, root: &Root, cx: &mut Context<Root>) -> gpui::AnyElement {
+    const OPEN: &str = "new-playlist";
+    const SAVE: &str = "new-playlist-save";
+    let button = |id: &'static str, label: &'static str, ready: bool| {
+        let hover = if ready { root.fades.value(id) } else { 0. };
+        root.fades
+            .pressable(div().id(id), id)
+            .flex_none()
+            .h(px(40.))
+            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded_full()
+            .text_size(px(13.))
+            .line_height(px(16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|el| {
+                if quiet && id == OPEN {
+                    el.bg(theme::mix(theme::glass(), theme::glass_hover(), hover))
+                        .child(
+                            svg()
+                                .path("icons/playlist_add.svg")
+                                .size(px(16.))
+                                .text_color(theme::mix(theme::fg_2(), theme::fg(), hover)),
+                        )
+                } else {
+                    el.bg(theme::accent()).text_color(theme::on_accent())
+                }
+            })
+            .opacity(if ready {
+                (0.9 + 0.1 * hover) * root.fades.dim(id)
+            } else {
+                0.4
+            })
+            .when(ready, |el| el.cursor_pointer())
+            .on_hover(root.fades.hover(id))
+            .child(crate::i18n::tr(label))
+    };
+    if !root.drafting_playlist() {
+        return div()
+            .flex()
+            .child(button(OPEN, "New playlist", true).on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.draft_playlist(window, cx)),
+            ))
+            .into_any_element();
+    }
+    let busy = root.creating_playlist();
+    let ready = !busy && !root.playlist_name.read(cx).text().trim().is_empty();
+    div()
+        .id("new-playlist-form")
+        .w_full()
+        .max_w(px(460.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .on_action(cx.listener(|this, _: &super::input::Submit, window, cx| {
+            this.create_playlist(window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &super::input::Cancel, window, cx| {
+            this.playlist_draft = false;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .opacity(if busy { 0.5 } else { 1. })
+                .child(super::field::field(
+                    "new-playlist-name",
+                    &root.playlist_name,
+                    Some("icons/edit.svg"),
+                    root,
+                    cx,
+                )),
+        )
+        .child(
+            button(SAVE, if busy { "Creating..." } else { "Create" }, ready).on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.create_playlist(window, cx)),
+            ),
+        )
+        .into_any_element()
 }
 
 fn total(value: Option<u64>, noun: &'static str) -> Option<String> {

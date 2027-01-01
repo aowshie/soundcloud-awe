@@ -41,6 +41,7 @@ enum Entry {
 impl Root {
     pub(super) fn open_menu(&mut self, item: Item, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.menu_stamp = self.menu_stamp.wrapping_add(1);
+        self.playlist_draft = false;
         let me = self.library.user_id;
         let from = match (self.page, item.track_id) {
             (super::Page::Playlist(key), Some(track)) => self
@@ -72,32 +73,45 @@ impl Root {
 
     /// Whether the field for a new playlist's name is on screen.
     pub(super) fn naming_playlist(&self) -> bool {
-        self.menu.as_ref().is_some_and(|menu| menu.adding)
+        self.menu.as_ref().is_some_and(|menu| menu.adding) || self.drafting_playlist()
     }
 
-    fn create_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.playlist_name.read(cx).text().trim().to_owned();
-        let Some(item) = self.menu.as_ref().map(|menu| menu.item.clone()) else {
+        let item = self.menu.as_ref().map(|menu| menu.item.clone());
+        if item.is_none() && !self.drafting_playlist() {
             return;
-        };
+        }
         if title.is_empty() || !self.pending_actions.insert(CREATE.to_owned()) {
             return;
         }
         self.playlist_name.update(cx, |input, cx| input.clear(cx));
         cx.notify();
         self.perform(
-            move |session| session.create_playlist_action(&title, &item.id, item.track_id),
+            {
+                let title = title.clone();
+                move |session| {
+                    let source = item.as_ref().map(|item| (item.id.as_str(), item.track_id));
+                    session.create_playlist_action(&title, source)
+                }
+            },
             window.bounds(),
             cx,
-            |this, done, cx| {
+            move |this, done, cx| {
                 this.pending_actions.remove(CREATE);
                 if done {
+                    this.playlist_draft = false;
                     this.load_own_playlists(cx);
+                    this.refresh_tab(api::Tab::Playlists, true, cx);
                     this.library_view.loaded = None;
                     if matches!(this.page, super::Page::Library(_)) {
                         this.load_library_view(cx);
                     }
                 } else {
+                    if this.drafting_playlist() {
+                        this.playlist_name
+                            .update(cx, |input, cx| input.set_text(&title, cx));
+                    }
                     crate::native::warn(
                         "Could not create the playlist.",
                         "Не удалось создать плейлист.",
@@ -106,6 +120,28 @@ impl Root {
                 cx.notify();
             },
         );
+    }
+
+    /// Whether the profile's own Playlists tab shows the field for a new playlist.
+    pub(super) fn drafting_playlist(&self) -> bool {
+        self.playlist_draft
+            && self.menu.is_none()
+            && matches!(self.page, super::Page::User(_))
+            && self.user_view.as_ref().is_some_and(|view| {
+                view.tab == api::Tab::Playlists && Some(view.id) == self.library.user_id
+            })
+    }
+
+    pub(super) fn draft_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.playlist_draft = true;
+        self.playlist_name.update(cx, |input, cx| input.clear(cx));
+        let focus = self.playlist_name.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn creating_playlist(&self) -> bool {
+        self.pending_actions.contains(CREATE)
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {

@@ -1018,4 +1018,81 @@ mod tests {
         println!("format {:?} buffered {buffered}", queue.format.get());
         assert!(queue.format.get().is_some() && buffered > 44_100);
     }
+
+    /// Decodes about `seconds` of a track from a segment, as mono.
+    fn heard(hls: &Hls, first: usize, skip_ms: u64, seconds: usize) -> (Vec<f32>, u32) {
+        let queue = Queue::new();
+        let worker = (hls.clone(), queue.clone());
+        let handle =
+            std::thread::spawn(move || decode(&worker.0, first, skip_ms, Vec::new(), &worker.1));
+        let mut samples = Vec::new();
+        let begun = Instant::now();
+        loop {
+            samples.extend(queue.samples.lock().unwrap().drain(..));
+            queue.space.notify_all();
+            let wanted = queue
+                .format
+                .get()
+                .map(|&(rate, channels)| rate as usize * channels as usize * seconds);
+            if wanted.is_some_and(|wanted| samples.len() >= wanted)
+                || handle.is_finished()
+                || begun.elapsed() > Duration::from_secs(40)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        queue.cancel();
+        let _ = handle.join();
+        let &(rate, channels) = queue.format.get().unwrap();
+        let mono = samples
+            .chunks(channels as usize)
+            .map(|frame| frame.iter().sum::<f32>())
+            .collect();
+        (mono, rate)
+    }
+
+    /// How far the sound is from where the position says it is, when a track starts midway.
+    #[test]
+    #[ignore]
+    fn starting_midway_keeps_the_position_exact() {
+        let session = Session::new(None);
+        let found = session
+            .search_section("official audio", crate::api::SearchKind::Tracks, None)
+            .unwrap();
+        let aac = found
+            .tracks
+            .iter()
+            .filter_map(|item| Some((item.track_id?, session.stream(item.track_id?).ok()?)))
+            .filter(|(_, hls)| hls.init.is_some() && hls.segments.len() > 8)
+            .take(1);
+        let mp3 = session.stream(1302311629).unwrap();
+        for (id, hls) in std::iter::once((1302311629, mp3)).chain(aac) {
+            let (whole, rate) = heard(&hls, 0, 0, 45);
+            for (first, skip_ms) in [(1, 3_000), (3, 0)] {
+                let (part, _) = heard(&hls, first, skip_ms, 6);
+                let at = (hls.segments[first].start_ms + skip_ms) as i64 * i64::from(rate) / 1000;
+                // A second of sound, looked for half a second around its place.
+                let from = rate as usize * 2;
+                let probe = &part[from..from + rate as usize];
+                let reach = i64::from(rate) / 2;
+                let best = (-reach..=reach)
+                    .filter_map(|shift| {
+                        let start = usize::try_from(at + from as i64 + shift).ok()?;
+                        let place = whole.get(start..start + probe.len())?;
+                        let dot: f32 = probe.iter().zip(place).step_by(5).map(|(a, b)| a * b).sum();
+                        let size: f32 = place.iter().step_by(5).map(|b| b * b).sum();
+                        Some((dot / size.sqrt().max(1e-6), shift))
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap();
+                let off_ms = best.1 * 1000 / i64::from(rate);
+                println!(
+                    "track {id} aac {} segment {first}+{skip_ms}: {off_ms} ms",
+                    hls.init.is_some()
+                );
+                assert!(off_ms.abs() <= 60);
+            }
+        }
+    }
 }

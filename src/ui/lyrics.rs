@@ -33,8 +33,10 @@ const FILL_EDGE: f32 = 3.;
 /// becomes the sung one.
 const UNSUNG: f32 = 0.46;
 const FADE: Duration = Duration::from_millis(520);
+/// How fast the clock closes a gap to the reported position.
+const CATCH_UP_MS: f32 = 400.;
 /// Larger gaps between the player's reported position and the running clock are real jumps.
-const DRIFT_MS: u64 = 300;
+const DRIFT_MS: f32 = 300.;
 /// New lyrics fade in line by line, outward from the sung one.
 const REVEAL: f32 = 520.;
 const REVEAL_STEP: f32 = 40.;
@@ -58,8 +60,8 @@ pub struct View {
     hero: Option<String>,
     /// Set on a new song so the text starts in place instead of sliding from the last one.
     jump: std::cell::Cell<bool>,
-    /// Smooth playback clock: position and when it was taken.
-    clock: std::cell::Cell<Option<(u64, Instant)>>,
+    /// Smooth playback clock: position in ms and when it was taken.
+    clock: std::cell::Cell<Option<(f32, Instant)>>,
     /// When new lyrics were laid out, for the lines' fade-in.
     reveal: std::cell::Cell<Option<Instant>>,
 }
@@ -69,6 +71,7 @@ impl Root {
         self.lyrics_open = !self.lyrics_open;
         self.lyric_view.manual = None;
         self.lyric_view.track = None;
+        self.lyric_view.clock.set(None);
         cx.notify();
     }
 
@@ -216,8 +219,8 @@ impl Root {
     }
 
     /// Playback position for drawing. The player reports it every 100 ms with some jitter,
-    /// which would make the fill stutter; so a clock runs from the last trusted point and is
-    /// only reset when the report drifts away from it, as after a seek or a stall.
+    /// which would make the fill stutter; so a clock runs by itself and leans towards the
+    /// reports. Only a large gap, as after a seek or a stall, moves it at once.
     fn lyric_position(&self) -> u64 {
         let clock = &self.lyric_view.clock;
         let running = self.status.playing && !self.status.buffering;
@@ -227,15 +230,31 @@ impl Root {
             } else {
                 0
             };
-        if running && let Some((base, since)) = clock.get() {
-            let predicted = base + since.elapsed().as_millis() as u64;
-            if predicted.abs_diff(reported) < DRIFT_MS {
-                return predicted;
-            }
+        if !running {
+            clock.set(None);
+            return reported;
         }
-        clock.set(running.then(|| (reported, Instant::now())));
-        reported
+        let now = Instant::now();
+        let position = match clock.get() {
+            Some((from, at)) => {
+                let passed = now.duration_since(at).as_secs_f32() * 1000.;
+                follow_clock(from, passed, reported as f32)
+            }
+            None => reported as f32,
+        };
+        clock.set(Some((position, now)));
+        position as u64
     }
+}
+
+/// Where the clock is `passed` ms after `from`, given the position the player reports now.
+fn follow_clock(from: f32, passed: f32, reported: f32) -> f32 {
+    let gap = reported - (from + passed);
+    if gap.abs() >= DRIFT_MS {
+        return reported;
+    }
+    // Slowed down at most by half, so the fill never runs backwards.
+    from + passed + (gap * (passed / CATCH_UP_MS).min(1.)).max(-passed / 2.)
 }
 
 fn area_height(root: &Root) -> f32 {
@@ -650,4 +669,46 @@ fn dots(root: &Root, lyrics: &Lyrics, i: usize, sung: bool, position: u64, t: f3
         .child(dot(1))
         .child(dot(2))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the clock for `seconds` against a player that reports every 100 ms, up to 50 ms
+    /// late, and returns the final error and whether the clock ever went back.
+    fn run(start_error: f32, seconds: f32) -> (f32, bool) {
+        const FRAME: f32 = 16.;
+        let mut heard = 60_000.;
+        let mut clock = heard + start_error;
+        let (mut report, mut report_at, mut reports) = (heard, heard, 0);
+        let mut back = false;
+        for _ in 0..(seconds * 1000. / FRAME) as usize {
+            heard += FRAME;
+            if heard - report_at >= 100. {
+                reports += 1;
+                report_at = heard;
+                report = heard - [0., 50., 20., 35.][reports % 4];
+            }
+            let next = follow_clock(clock, FRAME, report + heard - report_at);
+            back |= next < clock;
+            clock = next;
+        }
+        (clock - heard, back)
+    }
+
+    #[test]
+    fn a_clock_that_starts_off_catches_up_smoothly() {
+        for error in [-290., -150., 0., 150., 290.] {
+            let (left, back) = run(error, 3.);
+            assert!(left.abs() < 50., "{error} -> {left}");
+            assert!(!back);
+        }
+    }
+
+    #[test]
+    fn a_seek_moves_the_clock_at_once() {
+        assert_eq!(follow_clock(1_000., 16., 90_000.), 90_000.);
+        assert_eq!(follow_clock(90_000., 16., 1_000.), 1_000.);
+    }
 }

@@ -234,17 +234,20 @@ pub fn card(
         .when(track.track_id.is_some(), |el| {
             el.child(play_button(&id, list, index, current, playing, root, cx))
         })
-        .when_some(set.as_ref(), |el, (key, _)| {
-            el.child(play_button(
-                &id,
-                List::Set(*key),
-                set_index.unwrap_or(0),
-                set_index.is_some(),
-                set_playing,
-                root,
-                cx,
-            ))
-        })
+        .when_some(
+            set.as_ref().filter(|(_, set)| !set.tracks.is_empty()),
+            |el, (key, _)| {
+                el.child(play_button(
+                    &id,
+                    List::Set(*key),
+                    set_index.unwrap_or(0),
+                    set_index.is_some(),
+                    set_playing,
+                    root,
+                    cx,
+                ))
+            },
+        )
         .child(
             div()
                 .flex_1()
@@ -327,6 +330,13 @@ pub fn card(
         let shown = set_index.unwrap_or(0);
         if let Some(first) = set.tracks.get(shown) {
             body = body.child(wave(&id, List::Set(*key), shown, root, first, cx));
+        } else {
+            body = body.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme::fg_3())
+                    .child(crate::i18n::tr("This playlist has no tracks yet")),
+            );
         }
         body = body.child(
             div().flex().flex_col().children(

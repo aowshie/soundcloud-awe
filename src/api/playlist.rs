@@ -68,14 +68,16 @@ impl Session {
         ids(&value)
     }
 
-    /// Creates a private playlist holding `source`.
+    /// Creates a private playlist, empty or holding `source`: an item's id and track number.
     pub fn create_playlist_action(
         &self,
         title: &str,
-        source: &str,
-        track: Option<u64>,
+        source: Option<(&str, Option<u64>)>,
     ) -> Result<Action, ApiError> {
-        let tracks = append(Vec::new(), self.track_ids_of(source, track)?)?;
+        let tracks = match source {
+            Some((id, track)) => append(Vec::new(), self.track_ids_of(id, track)?)?,
+            None => Vec::new(),
+        };
         let body = serde_json::json!({
             "playlist": { "title": title, "sharing": "private", "tracks": tracks }
         });

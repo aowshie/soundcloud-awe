@@ -1281,6 +1281,7 @@ impl Root {
     fn after_entity_saved(&mut self, playlist: bool, id: u64, cx: &mut Context<Self>) {
         self.own_playlists = None;
         if playlist {
+            self.refresh_tab(crate::api::Tab::Playlists, false, cx);
             self.fetched
                 .retain(|page, _| !matches!(page, Page::Playlist(_)));
             let key = self.playlist_page(&format!("soundcloud:playlists:{id}"));
