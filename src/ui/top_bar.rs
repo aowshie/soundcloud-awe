@@ -269,7 +269,8 @@ fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElem
     let fades = &root.fades;
     let input = root.search_input.read(cx);
     let focused = input.focus_handle().is_focused(window);
-    let open = focused || !input.text().is_empty();
+    let filled = !input.text().is_empty();
+    let open = focused || filled;
     let target = if open { 1. } else { 0. };
     fades.glide("search-open", target, Duration::from_millis(340), target);
     let (nav, account, _) = root.bar_room.get();
@@ -330,7 +331,31 @@ fn search(root: &Root, window: &Window, cx: &mut Context<Root>) -> impl IntoElem
             .on_key_down(
                 cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| this.suggest_key(event, cx)),
             )
-            .child(root.search_input.clone())
+            .child(div().flex_1().min_w_0().child(root.search_input.clone()))
+            .when(filled, |el| {
+                let key = "search-clear";
+                el.child(
+                    div()
+                        .id(key)
+                        .flex_none()
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_hover(fades.hover(key))
+                        // The press goes on to the field, which takes the focus.
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.search_input.update(cx, |input, cx| input.clear(cx));
+                            cx.notify();
+                        }))
+                        .child(icon("icons/close.svg", 12.).text_color(theme::mix(
+                            theme::fg_3(),
+                            theme::fg(),
+                            fades.value(key),
+                        ))),
+                )
+            })
             .children(super::suggest::render(root, focused, cx));
     div()
         .absolute()

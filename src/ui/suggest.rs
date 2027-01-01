@@ -267,7 +267,11 @@ impl Root {
             return;
         }
         window.focus(&self.focus, cx);
-        self.search_input.update(cx, |input, cx| input.clear(cx));
+        // A search stays in the field, so it can be seen and changed.
+        self.search_input.update(cx, |input, cx| match &row {
+            Row::Query(query) => input.set_text(query, cx),
+            _ => input.clear(cx),
+        });
         match row {
             Row::Person(person) => self.open(Page::User(person.id), cx),
             Row::Query(query) | Row::Typed(query) => self.search_for(query, cx),

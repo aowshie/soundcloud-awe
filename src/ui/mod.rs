@@ -129,6 +129,20 @@ pub fn matches_words(words: &[&str], title: &str, subtitle: &str) -> bool {
     }
 }
 
+/// The likes as the open page lists them. Only the Likes tab has the filter field: the overview
+/// lists them all, so a filter left there must not change which track a tile plays.
+fn likes_shown<'a>(page: Page, query: &str, items: &'a [Item]) -> Vec<&'a Item> {
+    let query = match page {
+        Page::Library(Lib::Likes) => query.to_lowercase(),
+        _ => String::new(),
+    };
+    let words: Vec<&str> = query.split_whitespace().collect();
+    items
+        .iter()
+        .filter(|item| matches_words(&words, &item.title, &item.subtitle))
+        .collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lib {
     Overview,
@@ -2561,8 +2575,8 @@ impl Root {
             return;
         }
         window.focus(&self.focus, cx);
-        self.search_input.update(cx, |input, cx| input.clear(cx));
         if api::soundcloud_link(&query).is_some() {
+            self.search_input.update(cx, |input, cx| input.clear(cx));
             self.open_link(query, cx);
             return;
         }
@@ -2933,17 +2947,7 @@ impl Root {
         let Some(view) = self.likes_view.as_ref() else {
             return Vec::new();
         };
-        let filter = self.likes_query.to_lowercase();
-        let words: Vec<&str> = filter.split_whitespace().collect();
-        view.items
-            .iter()
-            .filter(|item| {
-                words.is_empty() || {
-                    let haystack = format!("{} {}", item.title, item.subtitle).to_lowercase();
-                    words.iter().all(|word| haystack.contains(word))
-                }
-            })
-            .collect()
+        likes_shown(self.page, &self.likes_query, &view.items)
     }
 
     fn load_likes(&mut self, more: bool, cx: &mut Context<Self>) {
@@ -4435,6 +4439,8 @@ impl Render for Root {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let focus = this.search_input.read(cx).focus_handle().clone();
                 window.focus(&focus, cx);
+                // The last search stays in the field; typing replaces it.
+                this.search_input.update(cx, |input, cx| input.mark_all(cx));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.back(cx)))
@@ -4784,6 +4790,27 @@ mod tests {
         super::put_first(&mut list, items(&["new", "a", "b"]));
         let ids: Vec<&str> = list.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids, ["new", "a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn a_filter_left_on_the_likes_tab_does_not_shift_the_overview() {
+        use super::{Lib, Page, likes_shown};
+        let items: Vec<super::Item> = [("1", "One"), ("2", "Two"), ("3", "Three")]
+            .into_iter()
+            .map(|(id, artist)| super::Item {
+                id: id.to_owned(),
+                subtitle: artist.to_owned(),
+                ..Default::default()
+            })
+            .collect();
+        let ids = |page| -> Vec<&str> {
+            likes_shown(page, "three", &items)
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(Page::Library(Lib::Likes)), ["3"]);
+        assert_eq!(ids(Page::Library(Lib::Overview)), ["1", "2", "3"]);
     }
 
     #[test]

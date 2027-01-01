@@ -130,6 +130,12 @@ impl TextInput {
         }
     }
 
+    pub fn mark_all(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0..self.content.len();
+        self.reversed = false;
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.revision = self.revision.wrapping_add(1);
         self.content = SharedString::default();
